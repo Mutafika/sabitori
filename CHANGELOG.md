@@ -80,6 +80,8 @@
   - ホイールは `precise: false`、トラックパッドは `true` で `InputEvent::Wheel` → 管理スクロール →
     `on_scroll`。指のタッチは今までどおり通る。
   - ボタンを押していない間のポインタの位置 (ホバー) を、デスクトップの `CursorMoved` として。
+  - キーボードの修飾キー (winit は iOS では知らせてこない) を、押下・ホバー・スクロールのたびに UIKit が
+    見た物で取り直す。⌘ クリックが押下の `PointerPressed { modifiers }` と `ViewContext::cmd_held` に出る。
 
 ## [0.63.0] - 2026-11-18
 

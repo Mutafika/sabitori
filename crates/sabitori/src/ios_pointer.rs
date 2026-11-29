@@ -26,13 +26,16 @@
 //! - a hover, for where the pointer is while no button is down (the desktop's
 //!   `CursorMoved`).
 //!
+//! Each carries the keyboard's modifier keys as UIKit saw them then (winit
+//! tells none on iOS), so a ⌘-click is one, as on a desktop.
+//!
 //! The scrolls and hovers are queued here and drained by the runtime each
 //! frame. The callbacks run outside winit, so each asks for a redraw — the loop
 //! sleeps while there is nothing to draw.
 
 #![cfg(target_os = "ios")]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -43,9 +46,9 @@ use objc2_core_foundation::CGPoint;
 use objc2_foundation::{NSArray, NSNumber, NSObject, NSObjectProtocol, NSSet};
 use objc2_ui_kit::{
     UIEvent, UIEventButtonMask, UIGestureRecognizer, UIGestureRecognizerState, UIHoverGestureRecognizer,
-    UIPanGestureRecognizer, UIScrollTypeMask, UITouch, UITouchType, UIView,
+    UIKeyModifierFlags, UIPanGestureRecognizer, UIScrollTypeMask, UITouch, UITouchType, UIView,
 };
-use sabitori_input::WheelPhase;
+use sabitori_input::{Modifiers, WheelPhase};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
@@ -56,9 +59,9 @@ pub enum PointerEvent {
     /// points, positive = the content follows down / right (a finger's drag;
     /// iPadOS has already applied the natural-scrolling setting). `precise`:
     /// a trackpad (`false`: a mouse wheel's notches).
-    Scroll { x: f32, y: f32, dx: f32, dy: f32, precise: bool, phase: WheelPhase },
+    Scroll { x: f32, y: f32, dx: f32, dy: f32, precise: bool, phase: WheelPhase, mods: Modifiers },
     /// The pointer is at `(x, y)`, no button down.
-    Hover { x: f32, y: f32 },
+    Hover { x: f32, y: f32, mods: Modifiers },
 }
 
 /// The mouse button a pointer touch is.
@@ -79,6 +82,18 @@ thread_local! {
     /// `UITouch`'s address): their button, and where the runtime saw them go
     /// down. In from the watcher, out when the runtime has seen the touch end.
     static TOUCHES: RefCell<HashMap<u64, PointerTouch>> = RefCell::new(HashMap::new());
+    /// The modifier keys at the last touch down (a finger's or a pointer's).
+    static TOUCH_MODS: Cell<Modifiers> = Cell::new(Modifiers::default());
+}
+
+/// UIKit's modifier flags as the runtime's.
+fn modifiers_of(flags: UIKeyModifierFlags) -> Modifiers {
+    Modifiers {
+        shift: flags.contains(UIKeyModifierFlags::Shift),
+        ctrl: flags.contains(UIKeyModifierFlags::Control),
+        alt: flags.contains(UIKeyModifierFlags::Alternate),
+        meta: flags.contains(UIKeyModifierFlags::Command),
+    }
 }
 
 /// A touch a mouse / trackpad made.
@@ -141,13 +156,15 @@ fn on_scroll(pan: &UIPanGestureRecognizer, precise: bool) {
         l[slot] = if done { CGPoint { x: 0.0, y: 0.0 } } else { total };
         ((total.x - prev.x) as f32, (total.y - prev.y) as f32)
     });
-    push(PointerEvent::Scroll { x: at.x as f32, y: at.y as f32, dx, dy, precise, phase });
+    let mods = modifiers_of(pan.modifierFlags());
+    push(PointerEvent::Scroll { x: at.x as f32, y: at.y as f32, dx, dy, precise, phase, mods });
 }
 
 /// The watcher's `touchesBegan:`: note which new touches are a pointer's, and
 /// forget any older note under the same id (a finger's touch may get the
 /// address of a pointer's that is gone).
 fn note_touches(touches: &NSSet<UITouch>, event: &UIEvent) {
+    TOUCH_MODS.set(modifiers_of(event.modifierFlags()));
     let mask = event.buttonMask();
     // Only the right button: a secondary click. Anything else (the left, or no
     // button — a trackpad's tap-to-click) is the primary.
@@ -172,6 +189,12 @@ fn note_touches(touches: &NSSet<UITouch>, event: &UIEvent) {
 /// Is winit's touch `id` a mouse's / trackpad's, and which button?
 pub(crate) fn pointer_touch(id: u64) -> Option<Button> {
     TOUCHES.with(|t| t.borrow().get(&id).map(|p| p.button))
+}
+
+/// The modifier keys when the last touch went down (winit's `Touch` that
+/// follows is that touch).
+pub(crate) fn touch_modifiers() -> Modifiers {
+    TOUCH_MODS.get()
 }
 
 /// The runtime saw pointer touch `id` go down at `(x, y)`. Hovers queued
@@ -217,7 +240,8 @@ define_class!(
             }
             let Some(view) = host_view() else { return };
             let at = hover.locationInView(Some(&view));
-            push(PointerEvent::Hover { x: at.x as f32, y: at.y as f32 });
+            let mods = modifiers_of(hover.modifierFlags());
+            push(PointerEvent::Hover { x: at.x as f32, y: at.y as f32, mods });
         }
     }
 );

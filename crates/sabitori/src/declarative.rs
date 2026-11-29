@@ -2051,10 +2051,16 @@ impl<A: DeclarativeApp> ApplicationHandler for AppState<A> {
                 let s = r.scale_factor;
                 let x = touch.location.x as f32 / s;
                 let y = touch.location.y as f32 / s;
-                // iPad のマウス・トラックパッドのタッチは、指ではなくマウスとして。
                 #[cfg(target_os = "ios")]
-                if self.ios_mouse_touch(touch.phase, touch.id, x, y) {
-                    return;
+                {
+                    // 押した瞬間の修飾キー (⌘ クリック)。winit は iOS では知らせてこない。
+                    if touch.phase == winit::event::TouchPhase::Started {
+                        self.modifiers = crate::ios_pointer::touch_modifiers();
+                    }
+                    // iPad のマウス・トラックパッドのタッチは、指ではなくマウスとして。
+                    if self.ios_mouse_touch(touch.phase, touch.id, x, y) {
+                        return;
+                    }
                 }
                 self.handle_touch(touch.phase, touch.id, x, y);
             }
@@ -4009,8 +4015,11 @@ impl<A: DeclarativeApp> AppState<A> {
         if self.primary_input == PrimaryInput::Touch {
             return;
         }
+        // 修飾キーは、winit が iOS では知らせてこないので、UIKit がそのとき見た物を
+        // 今の状態とする (デスクトップの `ModifiersChanged` の代わり)。
         match ev {
-            PointerEvent::Scroll { x, y, dx, dy, precise, phase } => {
+            PointerEvent::Scroll { x, y, dx, dy, precise, phase, mods } => {
+                self.modifiers = mods;
                 // 届け先は 1 ジェスチャの間、始めの位置のまま。デスクトップなら
                 // 先に来ている `CursorMoved` の代わり。
                 if phase == sabitori_input::WheelPhase::Started {
@@ -4018,7 +4027,10 @@ impl<A: DeclarativeApp> AppState<A> {
                 }
                 self.wheel(dx, dy, precise, phase);
             }
-            PointerEvent::Hover { x, y } => self.pointer_moved_to(x, y),
+            PointerEvent::Hover { x, y, mods } => {
+                self.modifiers = mods;
+                self.pointer_moved_to(x, y);
+            }
         }
     }
 
