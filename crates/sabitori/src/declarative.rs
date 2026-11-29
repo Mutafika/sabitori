@@ -2051,6 +2051,11 @@ impl<A: DeclarativeApp> ApplicationHandler for AppState<A> {
                 let s = r.scale_factor;
                 let x = touch.location.x as f32 / s;
                 let y = touch.location.y as f32 / s;
+                // iPad のマウス・トラックパッドのタッチは、指ではなくマウスとして。
+                #[cfg(target_os = "ios")]
+                if self.ios_mouse_touch(touch.phase, touch.id, x, y) {
+                    return;
+                }
                 self.handle_touch(touch.phase, touch.id, x, y);
             }
             WindowEvent::DroppedFile(path) => self.file_dropped(path),
@@ -2145,6 +2150,14 @@ impl<A: DeclarativeApp> ApplicationHandler for AppState<A> {
                                 self.modifiers = held;
                             }
                         }
+                    }
+                    // マウスのホイールと右ボタン。winit の iOS の view は指しか渡さない
+                    // ので、view に足した認識器 (`ios_pointer`) が拾ったものをここで配る。
+                    if let Some(w) = self.window.as_ref() {
+                        crate::ios_pointer::ensure_attached(w);
+                    }
+                    for ev in crate::ios_pointer::drain() {
+                        self.ios_pointer_event(ev);
                     }
                 }
 
@@ -3984,6 +3997,92 @@ impl<A: DeclarativeApp> AppState<A> {
         let Some(build) = self.last_build.as_ref() else { return false };
         let id = crate::runtime_shared::right_click_target(build, x, y);
         self.app.on_long_press(&id, x, y)
+    }
+
+    /// iPad のマウスのホイール・トラックパッドのスクロール・ホバー
+    /// (`ios_pointer` の認識器が拾ったもの) を、デスクトップの `MouseWheel` /
+    /// `CursorMoved` と同じ道で配る。
+    #[cfg(target_os = "ios")]
+    fn ios_pointer_event(&mut self, ev: crate::ios_pointer::PointerEvent) {
+        use crate::ios_pointer::PointerEvent;
+        // 指が主導権を持っている間は見送る (デスクトップと同じ門)。
+        if self.primary_input == PrimaryInput::Touch {
+            return;
+        }
+        match ev {
+            PointerEvent::Scroll { x, y, dx, dy, precise, phase } => {
+                // 届け先は 1 ジェスチャの間、始めの位置のまま。デスクトップなら
+                // 先に来ている `CursorMoved` の代わり。
+                if phase == sabitori_input::WheelPhase::Started {
+                    self.pointer_moved_to(x, y);
+                }
+                self.wheel(dx, dy, precise, phase);
+            }
+            PointerEvent::Hover { x, y } => self.pointer_moved_to(x, y),
+        }
+    }
+
+    /// iPad のマウス・トラックパッドが押したタッチなら、指ではなくデスクトップの
+    /// マウスの道 (`MouseInput` / `CursorMoved` の腕と同じ呼び出し) で配って `true`。
+    /// 押したまま動かせば選択、右ボタンは右クリック。どれがマウスかは
+    /// `ios_pointer` の見張りが、winit より先にタッチを見て覚えている。
+    #[cfg(target_os = "ios")]
+    fn ios_mouse_touch(&mut self, phase: winit::event::TouchPhase, touch_id: u64, x: f32, y: f32) -> bool {
+        use crate::ios_pointer::Button;
+        use winit::event::TouchPhase;
+        /// 押した所からこれ以上動かずに離したらクリック (キーボードを出す判断に使う)。
+        const CLICK_SLOP: f32 = 6.0;
+        let Some(button) = crate::ios_pointer::pointer_touch(touch_id) else { return false };
+        match phase {
+            TouchPhase::Started => {
+                // 指が主導権を持っている間に来たら、指の 1 本として扱う
+                // (デスクトップの押下も `PrimaryInput::Touch` の間は見送る)。
+                if self.primary_input == PrimaryInput::Touch {
+                    crate::ios_pointer::forget(touch_id);
+                    return false;
+                }
+                crate::ios_pointer::pressed_at(touch_id, x, y);
+                self.pointer_moved_to(x, y);
+                match button {
+                    Button::Primary => {
+                        if self.primary_input == PrimaryInput::None {
+                            self.primary_input = PrimaryInput::Mouse;
+                        }
+                        self.press_primary();
+                    }
+                    Button::Secondary => self.press_secondary(),
+                }
+            }
+            TouchPhase::Moved => self.pointer_moved_to(x, y),
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                let down_at = crate::ios_pointer::forget(touch_id);
+                self.pointer_moved_to(x, y);
+                match button {
+                    Button::Primary => {
+                        if self.primary_input == PrimaryInput::Mouse {
+                            self.primary_input = PrimaryInput::None;
+                        }
+                        self.release_primary();
+                        // 文字の欄をクリックしたら、指のタップと同じくキーボードを
+                        // 出す (隠し欄が入力を受ける。外付けキーボードの打鍵もそこへ
+                        // 来る)。引きずって選んだだけなら出さない。
+                        let clicked = phase == TouchPhase::Ended
+                            && down_at.is_some_and(|(px, py)| (x - px).hypot(y - py) < CLICK_SLOP);
+                        let wants = clicked
+                            && self.last_build.as_ref().is_some_and(|b| {
+                                crate::runtime_shared::tap_wants_keyboard(b, sabitori_core::Point::new(x, y))
+                            });
+                        if self.keyboard_gate.on_tap(wants, self.app.ime_allowed())
+                            == crate::keyboard_gate::KeyboardAction::Show
+                        {
+                            crate::ios_keyboard::set_active_for(true, || "click".to_string());
+                        }
+                    }
+                    Button::Secondary => self.release_secondary(),
+                }
+            }
+        }
+        true
     }
 
     /// 右ボタン解放。`on_input` へ転送するだけ (右クリックの意味づけは押下側)。

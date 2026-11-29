@@ -94,6 +94,9 @@ mod macos_open;
 mod macos_quit;
 #[cfg(target_os = "ios")]
 pub mod ios_keyboard;
+/// iPadOS: a mouse / trackpad as a mouse (winit's iOS view makes it a finger).
+#[cfg(target_os = "ios")]
+mod ios_pointer;
 /// iOS: フレームを画面の書き換えの合図 (CADisplayLink) で始め、120Hz を頼む。
 #[cfg(target_os = "ios")]
 mod ios_frame_clock;
