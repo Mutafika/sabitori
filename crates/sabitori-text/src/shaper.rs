@@ -892,7 +892,7 @@ fn clamp_to_boundary(text: &str, offset: usize) -> usize {
 /// cosmic-text は `\n` で論理行に割り、 `BufferLine` のテキストに区切り文字は
 /// 含めない。 なので「前の行の長さ + 1」で足していける。 グリフの添字を絶対値に
 /// 直すのにこれが要る。
-fn logical_line_starts(buffer: &Buffer) -> Vec<usize> {
+pub(crate) fn logical_line_starts(buffer: &Buffer) -> Vec<usize> {
     let mut starts = Vec::with_capacity(buffer.lines.len());
     let mut acc = 0usize;
     for line in &buffer.lines {
