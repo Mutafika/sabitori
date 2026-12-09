@@ -15,6 +15,18 @@
 
 ## [Unreleased]
 
+## [0.64.1] - 2026-12-09
+
+### Fixed
+
+- **macOS: 入力ソースの切替 (Ctrl+Space など) に入力が付いてこない状態から抜けられなかった。**
+  メニューバーの表示は「あ」なのに英字のまま打ち続け、本体キーボードで切り替え直しても戻らない。
+  v0.28.0 の張り直しは、自分の `NSTextInputContext` の入力ソースが変わったときにしか走らない。
+  そのため、コンテキスト側の値が古いまま固まると一度も走らなかった。別マシンからキーを注入するツール
+  経由で操作していると入りやすい。システム全体の切替を知らせる分散通知
+  (`TISNotifySelectedKeyboardInputSourceChanged`) を受けたときも、次の打鍵の直前に張り直すようにした。
+  入力モードの切替 (ことえりの日本語 ⇄ 英字) でもこの通知は来る。
+
 ## [0.64.0] - 2026-11-30
 
 ### Added
@@ -5488,7 +5500,8 @@ GPU レンダリングの GUI として表現する Rust フレームワーク�
 - cargo-deny（AGPL/GPL 系を排除）/ cargo-about / NOTICE / 第三者ライセンス html
 - README / ROADMAP（英語版 + 日本語版 + 言語切替リンク）
 
-[Unreleased]: https://github.com/Mutafika/sabitori/compare/v0.64.0...HEAD
+[Unreleased]: https://github.com/Mutafika/sabitori/compare/v0.64.1...HEAD
+[0.64.1]: https://github.com/Mutafika/sabitori/compare/v0.64.0...v0.64.1
 [0.64.0]: https://github.com/Mutafika/sabitori/compare/v0.63.0...v0.64.0
 [0.63.0]: https://github.com/Mutafika/sabitori/compare/v0.62.0...v0.63.0
 [0.62.0]: https://github.com/Mutafika/sabitori/compare/v0.61.0...v0.62.0
