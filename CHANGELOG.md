@@ -15,6 +15,17 @@
 
 ## [Unreleased]
 
+## [0.64.2] - 2026-12-10
+
+### Fixed
+
+- **macOS: v0.64.1 の「システムの切替通知で IME を張り直す」を取り消した。** 張り直すと IME 自身が同じ
+  通知を出すため、キーを打つたびに張り直し続けるループになっていた。しかも、もともと直したかった症状は
+  直っていなかった。表示は A/あ と切り替わるのに入力が前のモードのまま、という症状のこと。調べ直すと、
+  原因は sabitori ではなかった。別マシンからキーやマウスを注入するツールのクリックでアプリを
+  前面にしたとき、macOS 側で IME へモードが届かなくなる (テキストエディットでも同じように起きる)。
+  張り直しは v0.28.0 と同じ、自分の `NSTextInputContext` の入力ソースが変わったときだけに戻した。
+
 ## [0.64.1] - 2026-12-09
 
 ### Fixed
@@ -5500,7 +5511,8 @@ GPU レンダリングの GUI として表現する Rust フレームワーク�
 - cargo-deny（AGPL/GPL 系を排除）/ cargo-about / NOTICE / 第三者ライセンス html
 - README / ROADMAP（英語版 + 日本語版 + 言語切替リンク）
 
-[Unreleased]: https://github.com/Mutafika/sabitori/compare/v0.64.1...HEAD
+[Unreleased]: https://github.com/Mutafika/sabitori/compare/v0.64.2...HEAD
+[0.64.2]: https://github.com/Mutafika/sabitori/compare/v0.64.1...v0.64.2
 [0.64.1]: https://github.com/Mutafika/sabitori/compare/v0.64.0...v0.64.1
 [0.64.0]: https://github.com/Mutafika/sabitori/compare/v0.63.0...v0.64.0
 [0.63.0]: https://github.com/Mutafika/sabitori/compare/v0.62.0...v0.63.0
