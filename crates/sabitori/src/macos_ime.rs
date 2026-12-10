@@ -9,38 +9,21 @@
 //! 現在の `NSTextInputContext` を deactivate → activate して IMK セッションを張り直す。
 //! 切替の瞬間ではなく次の打鍵の直前に行うのは、切替時に張り直すと macOS の
 //! 入力モード表示 (A/あ) が出なくなることがあるため。
-//!
-//! 変化の検知は 2 通り。(1) 自分の `NSTextInputContext` の入力ソースが前回の keyDown
-//! から変わった。(2) システム全体の入力ソースが変わったという分散通知
-//! (`TISNotifySelectedKeyboardInputSourceChanged`) が来た。(1) だけだと、コンテキスト側の
-//! 値が古いまま固まったとき一度も張り直さず、表示は「あ」なのに英字のまま打ち続ける
-//! (別マシンからキーを注入するツール経由の操作で入りやすく、入ると本体キーボードでも
-//! 戻らない)。(2) はコンテキストの値に頼らないので、その状態からも抜けられる。
-//! 入力モードの切替 (ことえりの日本語 ⇄ 英字) でもこの通知は来る。
 
 #![cfg(target_os = "macos")]
 
 use std::cell::RefCell;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
 
 use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSEvent, NSEventMask, NSTextInputContext};
-use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSString};
-
-/// システム全体の入力ソースが変わったときの分散通知。中身 (object / userInfo) は空。
-const SELECTED_SOURCE_CHANGED: &str = "com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged";
 
 thread_local! {
-    /// 最後に keyDown を見た時点の、コンテキストの入力ソース ID。
+    /// 最後に keyDown を見た時点の入力ソース ID。
     static LAST_SOURCE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
-
-/// 前回の keyDown から、システム全体の入力ソースが変わったか。
-/// 通知のブロックがどのスレッドで走っても良いように atomic にする。
-static SYSTEM_SWITCHED: AtomicBool = AtomicBool::new(false);
 
 static INSTALL: Once = Once::new();
 
@@ -49,7 +32,6 @@ pub(crate) fn install_mode_resync() {
     INSTALL.call_once(|| {
         let Some(mtm) = MainThreadMarker::new() else { return };
         LAST_SOURCE.with(|l| *l.borrow_mut() = current_source(mtm));
-        observe_system_switch();
         let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
             resync_if_source_changed(mtm);
             event.as_ptr()
@@ -60,34 +42,15 @@ pub(crate) fn install_mode_resync() {
     });
 }
 
-/// システム全体の入力ソース切替を覚えておく。張り直し自体は次の keyDown で行う。
-fn observe_system_switch() {
-    let block = RcBlock::new(|_: NonNull<NSNotification>| {
-        SYSTEM_SWITCHED.store(true, Ordering::SeqCst);
-    });
-    let name = NSString::from_str(SELECTED_SOURCE_CHANGED);
-    let center = NSDistributedNotificationCenter::defaultCenter();
-    let observer = unsafe { center.addObserverForName_object_queue_usingBlock(Some(&name), None, None, &block) };
-    // モニタと同じく、アプリの寿命中ずっと有効にしておく。
-    std::mem::forget(observer);
-}
-
 fn resync_if_source_changed(mtm: MainThreadMarker) {
     let current = current_source(mtm);
-    let context_changed = LAST_SOURCE.with(|l| source_changed(&mut l.borrow_mut(), current));
-    let system_switched = SYSTEM_SWITCHED.swap(false, Ordering::SeqCst);
-    if !should_resync(context_changed, system_switched) {
+    if !LAST_SOURCE.with(|l| source_changed(&mut l.borrow_mut(), current)) {
         return;
     }
     if let Some(ctx) = NSTextInputContext::currentInputContext(mtm) {
         ctx.deactivate();
         ctx.activate();
     }
-}
-
-/// 張り直すか。コンテキストの値が固まっていても、システムの切替を見たら張り直す。
-fn should_resync(context_changed: bool, system_switched: bool) -> bool {
-    context_changed || system_switched
 }
 
 fn current_source(mtm: MainThreadMarker) -> Option<String> {
@@ -110,7 +73,7 @@ fn source_changed(last: &mut Option<String>, current: Option<String>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{should_resync, source_changed};
+    use super::source_changed;
 
     const JA: &str = "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese";
     const EN: &str = "com.apple.inputmethod.Kotoeri.RomajiTyping.Roman";
@@ -141,23 +104,5 @@ mod tests {
         let mut last = Some(JA.to_string());
         assert!(!source_changed(&mut last, None));
         assert_eq!(last.as_deref(), Some(JA));
-    }
-
-    #[test]
-    fn system_switch_resyncs_even_if_context_is_stuck() {
-        // コンテキストの値が古いまま (変化なし) でも、システムの切替を見たら張り直す
-        let mut last = Some(EN.to_string());
-        let context_changed = source_changed(&mut last, Some(EN.to_string()));
-        assert!(should_resync(context_changed, true));
-    }
-
-    #[test]
-    fn no_change_anywhere_does_not_resync() {
-        assert!(!should_resync(false, false));
-    }
-
-    #[test]
-    fn context_change_alone_still_resyncs() {
-        assert!(should_resync(true, false));
     }
 }
