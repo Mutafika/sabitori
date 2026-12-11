@@ -15,6 +15,8 @@
 
 ## [Unreleased]
 
+## [0.64.3] - 2026-12-11
+
 ### Fixed
 
 - **macOS: ボタンを押していないのに、つかんだ物を窓の外へ持ち出すことがあった。** ファイラでファイルを
@@ -5522,7 +5524,8 @@ GPU レンダリングの GUI として表現する Rust フレームワーク�
 - cargo-deny（AGPL/GPL 系を排除）/ cargo-about / NOTICE / 第三者ライセンス html
 - README / ROADMAP（英語版 + 日本語版 + 言語切替リンク）
 
-[Unreleased]: https://github.com/Mutafika/sabitori/compare/v0.64.2...HEAD
+[Unreleased]: https://github.com/Mutafika/sabitori/compare/v0.64.3...HEAD
+[0.64.3]: https://github.com/Mutafika/sabitori/compare/v0.64.2...v0.64.3
 [0.64.2]: https://github.com/Mutafika/sabitori/compare/v0.64.1...v0.64.2
 [0.64.1]: https://github.com/Mutafika/sabitori/compare/v0.64.0...v0.64.1
 [0.64.0]: https://github.com/Mutafika/sabitori/compare/v0.63.0...v0.64.0
