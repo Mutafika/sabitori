@@ -15,6 +15,8 @@
 
 ## [Unreleased]
 
+## [0.66.0] - 2026-12-14
+
 ### Added
 
 - **Android でマウスとトラックパッドを、指ではなくマウスとして扱えるようにした** (`android_pointer`)。winit の
@@ -5586,7 +5588,8 @@ GPU レンダリングの GUI として表現する Rust フレームワーク�
 - cargo-deny（AGPL/GPL 系を排除）/ cargo-about / NOTICE / 第三者ライセンス html
 - README / ROADMAP（英語版 + 日本語版 + 言語切替リンク）
 
-[Unreleased]: https://github.com/Mutafika/sabitori/compare/v0.65.1...HEAD
+[Unreleased]: https://github.com/Mutafika/sabitori/compare/v0.66.0...HEAD
+[0.66.0]: https://github.com/Mutafika/sabitori/compare/v0.65.1...v0.66.0
 [0.65.1]: https://github.com/Mutafika/sabitori/compare/v0.65.0...v0.65.1
 [0.65.0]: https://github.com/Mutafika/sabitori/compare/v0.64.4...v0.65.0
 [0.64.4]: https://github.com/Mutafika/sabitori/compare/v0.64.3...v0.64.4
