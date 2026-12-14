@@ -9,10 +9,12 @@ use crate::shaper::{apply_align, quantize_font_size, resolve_family, TextShaper}
 /// rect with its byte range in the source string and a 0-based line index.
 /// Used by the runtime to map mouse points to text positions for selection.
 ///
-/// The `byte_start` / `byte_end` are cosmic-text's `glyph.start` / `glyph.end`,
-/// which are source-string byte offsets (UTF-8 aware). One source byte sequence
-/// may produce multiple glyphs (ligatures) — handle by treating glyphs with the
-/// same byte_start as a single hit target.
+/// `byte_start` / `byte_end` are byte offsets into the **whole** source string
+/// (UTF-8 aware): cosmic-text's `glyph.start` / `glyph.end` plus the start of the
+/// glyph's logical line. cosmic-text's own values are relative to that line, so
+/// using them as-is gives every line after the first the same offsets as the
+/// first. One source byte sequence may produce multiple glyphs (ligatures) —
+/// handle by treating glyphs with the same byte_start as a single hit target.
 #[derive(Clone, Copy, Debug)]
 pub struct GlyphHit {
     pub x: f32,
@@ -537,10 +539,16 @@ fn shape_run(
     let mut glyphs: Vec<GlyphInstance> = Vec::new();
     let mut glyph_bytes: Vec<(u32, u32)> = Vec::new();
     let mut hits: Vec<GlyphHit> = Vec::new();
+    // cosmic-text のグリフのバイト位置 (`glyph.start` / `glyph.end`) は、その論理行
+    // (`\n` で割った行) の中での位置。当たり・字の色はどちらも本文全体のバイトで
+    // 突き合わせるので、行の始まりを足して直す。足さないと 2 行目以降が 1 行目と
+    // 同じ番号になり、選択の塗り・リンク・色の範囲が行ごとにずれる。
+    let starts = crate::shaper::logical_line_starts(&buffer);
 
     for (line_idx, run) in buffer.layout_runs().enumerate() {
         let pen_y = y + run.line_y;
         let line_h = run.line_height;
+        let base = starts.get(run.line_i).copied().unwrap_or(0);
         // Cumulative letter-spacing offset within the line: glyph N shifts
         // right by N*spacing. cosmic-text shapes with natural advances, so
         // the tracking is applied here at emit time.
@@ -559,8 +567,8 @@ fn shape_run(
                 y: run.line_top,
                 w: glyph.w,
                 h: line_h,
-                byte_start: glyph.start,
-                byte_end: glyph.end,
+                byte_start: base + glyph.start,
+                byte_end: base + glyph.end,
                 line_index: line_idx as u32,
             });
 
@@ -583,7 +591,7 @@ fn shape_run(
             ls_off += typo.letter_spacing;
 
             let smoothing = ctx.smoothing.then(|| {
-                let color = span_color(ctx.spans, glyph.start as u32, glyph.end as u32).unwrap_or(ctx.color);
+                let color = span_color(ctx.spans, (base + glyph.start) as u32, (base + glyph.end) as u32).unwrap_or(ctx.color);
                 thicken_level(f32::from_bits(physical.cache_key.font_size_bits), color)
             });
             if let Some(entry) = ctx.atlas.get_or_insert(physical.cache_key, smoothing, ctx.font_system) {
@@ -595,7 +603,7 @@ fn shape_run(
                     continue;
                 }
 
-                glyph_bytes.push((glyph.start as u32, glyph.end as u32));
+                glyph_bytes.push(((base + glyph.start) as u32, (base + glyph.end) as u32));
                 glyphs.push(GlyphInstance {
                     // Origin-relative: the caller re-adds its own (x, y).
                     position: [gx - x, gy - y],
@@ -1784,6 +1792,26 @@ mod shaping_cache_tests {
     }
 
     const PARA: &str = "the quick brown fox jumps over the lazy dog again and again";
+
+    /// **2 行目から先も、字の位置は本文全体のバイト。** `hits` (選択・キャレット・
+    /// リンク・ハイライトの当たり) も `glyph_bytes` (字の色) も。
+    ///
+    /// cosmic-text の `glyph.start` / `glyph.end` は**その行 (`\n` で割った論理行)
+    /// の中での位置**なので、行の始まりを足さないと、2 行目以降は 1 行目と同じ
+    /// 番号を持つ。先頭から数十バイトを選ぶと、どの行も「行頭から同じバイト数」
+    /// だけ塗られた (日本語の行は 17 字、英数字の行は 51 字、のように)。
+    #[test]
+    fn byte_ranges_are_offsets_into_the_whole_text() {
+        let mut f = Fixture::new();
+        // 空行 (グリフの無い行) と、全角・英数字の混じる行を挟む。
+        let text = "ab\ncd\n\nＷＥＢ予約 url";
+        let (_, hits) = f.plain(text, 0.0, 0.0);
+        let picked: String = hits.iter().map(|h| &text[h.byte_start..h.byte_end]).collect();
+        assert_eq!(picked, "abcdＷＥＢ予約 url", "当たりのバイト範囲が、その字を指していない");
+        let run = f.cache.values().next().expect("組んだもの");
+        let colored: String = run.glyph_bytes.iter().map(|&(s, e)| &text[s as usize..e as usize]).collect();
+        assert_eq!(colored, "abcdＷＥＢ予約url", "字の色のバイト範囲が、その字を指していない");
+    }
 
     /// `text_align: center` が行を実際に動かすこと。 型と builder だけ足して
     /// 描画に届いていない、 がこのリポジトリの定番の失敗なので、 グリフの

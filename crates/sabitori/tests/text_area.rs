@@ -340,6 +340,61 @@ fn the_view_scrolls_back_up_too() {
     );
 }
 
+/// **焦点のある欄も、 ホイールでスクロールできること。** キャレットを追うのは
+/// キャレットが動いたときだけ。
+///
+/// 毎フレーム追っていた頃は、 溢れた欄の先頭にキャレットがあると、 ホイールで
+/// 動かしても次のフレームで先頭へ引き戻され、 欄がまったく動かなかった
+/// (長い引用の付いた返信を開いた直後がちょうどこれ)。 打ったら、 そのときは
+/// キャレットの所へ戻る。
+#[test]
+fn a_focused_text_area_still_scrolls_with_the_wheel() {
+    struct Tall {
+        memo: TextInputState,
+    }
+    impl DeclarativeApp for Tall {
+        fn view(&self, ctx: &ViewContext) -> Element {
+            text_area(ctx, "memo", &self.memo, &TextInputStyle::default_dark(), 3)
+        }
+    }
+
+    let mut h = Harness::new(Tall { memo: TextInputState::new("m") }, 400.0, 300.0);
+    h.frame();
+    h.click("memo");
+    h.frame();
+    h.paste("l0\nl1\nl2\nl3\nl4\nl5\nl6\nl7");
+    h.frame();
+    for _ in 0..10 {
+        h.key(Key::Up, Modifiers::default());
+        h.frame();
+    }
+    h.settle();
+    assert_eq!((h.app().memo.caret().line, h.focused_id()), (0, Some("memo")));
+    assert!(h.scroll_y("memo::viewport").unwrap_or(1.0).abs() < 1.0);
+
+    // キャレットは先頭のまま、 ホイールで下へ。 何フレーム回しても戻されない。
+    let r = h.build().region_rect("memo").expect("memo の矩形が無い");
+    for _ in 0..3 {
+        h.wheel_at(r.origin.x + 10.0, r.origin.y + 10.0, 0.0, -20.0);
+    }
+    h.settle();
+    for _ in 0..5 {
+        h.frame();
+    }
+    h.settle();
+    let scrolled = h.scroll_y("memo::viewport").unwrap_or(0.0);
+    assert!(scrolled > 0.0, "焦点のある欄がホイールで動かない (先頭のキャレットへ引き戻されている)");
+
+    // 打つと、 キャレット (先頭) が見える所へ戻る。
+    h.text("x");
+    h.frame();
+    h.settle();
+    assert!(
+        h.scroll_y("memo::viewport").unwrap_or(1.0).abs() < 1.0,
+        "打ったのにキャレットの所へ戻らない"
+    );
+}
+
 /// **変換中は選択を塗らないこと。**
 ///
 /// 選択範囲は確定テキストに対するバイト位置だが、 描くときに測る文字列には

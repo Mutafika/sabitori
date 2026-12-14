@@ -82,6 +82,14 @@ pub struct TextInputInner {
     pub measured_width: f32,
     /// キャレットを見える位置に保つためのスクロール要求 `(ビューポート id, y)`。
     pub scroll_request: Option<(String, f32)>,
+    /// [`text_area`] が最後にキャレットを見える位置に合わせたときのキャレット。
+    /// 焦点が無いあいだは `None`。
+    ///
+    /// **キャレットを追いかけるのは、 これと違う所にキャレットが来たときだけ。**
+    /// 毎フレーム追うと、 ホイールで欄の中を動かしても次のフレームでキャレットの
+    /// 所へ引き戻され、 焦点のある欄はスクロールできなくなる (中身が溢れた欄で
+    /// キャレットが先頭にある — 引用の長い返信を開いた直後 — がちょうどそれ)。
+    pub followed: Option<CaretPos>,
 }
 
 /// 実測してからでないと解けない移動。 [`TextInputInner::pending`] に積まれる。
@@ -277,6 +285,7 @@ impl TextInputInner {
             desired_x: None,
             measured_width: 0.0,
             scroll_request: None,
+            followed: None,
         }
     }
 
@@ -1278,6 +1287,17 @@ impl TextInputState {
         self.0.borrow_mut().scroll_request = Some((id, y));
     }
 
+    /// キャレットが、 前に追いかけた所から動いたか。 動いていたら今の所を覚える。
+    /// `None` を渡すと忘れる (焦点が外れたとき — 次に焦点が来たら 1 度は追う)。
+    /// [`text_area`] が呼ぶ ([`TextInputInner::followed`])。
+    #[doc(hidden)]
+    pub fn caret_moved_since_follow(&self, caret: Option<CaretPos>) -> bool {
+        let mut s = self.0.borrow_mut();
+        let moved = caret.is_some() && s.followed != caret;
+        s.followed = caret;
+        moved
+    }
+
     /// 直近に実測した欄の内側の幅。 [`text_area`] が折り返し幅に使う。
     #[doc(hidden)]
     pub fn measured_width(&self) -> Option<f32> {
@@ -1801,21 +1821,32 @@ pub fn text_area(
     // 「打っているのに何も見えない」という、 テキスト欄として最悪の壊れ方。
     // 要求を state に置いて、 ランタイムがビューポートへ適用する
     // (スクロール位置を持っているのは向こうなので)。
-    if input.is_focused() {
+    //
+    // 追いかけるのはキャレットが動いたとき (打った・消した・矢印・クリック・
+    // 折り返しが変わった) と、 焦点が来たときだけ。 毎フレーム追うと、
+    // ホイールで動かした欄が次のフレームでキャレットの所へ戻され、 焦点の
+    // ある欄はスクロールできなくなる ([`TextInputInner::followed`])。
+    let focused = input.is_focused();
+    if input.caret_moved_since_follow(focused.then(|| input.caret())) {
         let caret = input.caret();
-        let seen = ctx.scroll_info(&viewport_id).map(|s| s.scroll_y).unwrap_or(0.0);
+        let info = ctx.scroll_info(&viewport_id);
+        let seen = info.map(|s| s.scroll_y).unwrap_or(0.0);
         let top = caret.y;
         let bottom = caret.y + caret.line_height.max(line_h);
         // 上下に padding ぶんの余白を残す — 行が枠にぴったり接すると窮屈で、
         // 次の行があるのかどうかも分からない。
         let view_top = seen;
         let view_bottom = seen + viewport_h - style.padding * 2.0;
+        // 今の位置で見えていても、 その位置で止める要求を出す。 `seen` は動いている
+        // 途中の位置で、 前の要求 (貼り付けで末尾へ、 など) の行き先はまだ先にある。
+        // 毎フレーム追っていた頃は着いてから見直せたが、 今はキャレットが動いた
+        // この 1 回しか見ないので、 止めずにおくと前の行き先まで流れて隠れる。
         let want = if top < view_top {
             Some(top)
         } else if bottom > view_bottom {
             Some(bottom - (viewport_h - style.padding * 2.0))
         } else {
-            None
+            info.map(|_| seen)
         };
         if let Some(y) = want {
             input.request_scroll(viewport_id.clone(), y.max(0.0));
