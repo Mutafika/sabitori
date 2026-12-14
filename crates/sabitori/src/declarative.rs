@@ -1804,6 +1804,21 @@ impl<A: DeclarativeApp> ApplicationHandler for AppState<A> {
         if !matches!(event, WindowEvent::RedrawRequested) {
             self.dirty = true;
         }
+        // Android: 打鍵より先に起きたことを先に配る (確定した文字のすぐ後の Enter が、
+        // 文字を追い越さないように)。修飾キーは winit が知らせないので、Java 側が
+        // その打鍵に付けて知らせたもの (`android_keyboard::key_meta`)。
+        #[cfg(target_os = "android")]
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event {
+            self.poll_android_pointer();
+            #[cfg(feature = "android-game-activity")]
+            self.poll_android_keyboard();
+            let pressed = key.state == winit::event::ElementState::Pressed;
+            if let Some(mods) = crate::android_keyboard::take_key_meta(pressed)
+                && mods != self.modifiers
+            {
+                self.set_modifiers(mods);
+            }
+        }
         match event {
             WindowEvent::CloseRequested => {
                 self.request_close(CloseReason::Window);
@@ -1992,29 +2007,7 @@ impl<A: DeclarativeApp> ApplicationHandler for AppState<A> {
                 if self.primary_input == PrimaryInput::Touch {
                     return;
                 }
-                let position = sabitori_core::Point::new(self.mouse_x, self.mouse_y);
-                let ev = match state {
-                    winit::event::ElementState::Pressed => InputEvent::PointerPressed {
-                        id: MOUSE_POINTER_ID,
-                        kind: PointerKind::Mouse,
-                        position,
-                        button: Some(InputMouseButton::Middle),
-                        modifiers: self.modifiers,
-                        click_count: self.clicks.press_now(
-                            position,
-                            Some(InputMouseButton::Middle),
-                            PointerKind::Mouse,
-                        ),
-                    },
-                    winit::event::ElementState::Released => InputEvent::PointerReleased {
-                        id: MOUSE_POINTER_ID,
-                        kind: PointerKind::Mouse,
-                        position,
-                        button: Some(InputMouseButton::Middle),
-                        modifiers: self.modifiers,
-                    },
-                };
-                self.app.on_input(&ev);
+                self.middle_button(state == winit::event::ElementState::Pressed);
             }
             WindowEvent::MouseWheel { delta, phase, .. } => {
                 if self.primary_input == PrimaryInput::Touch {
@@ -2467,7 +2460,9 @@ impl<A: DeclarativeApp> ApplicationHandler for AppState<A> {
             self.closed = true;
             return;
         }
-        // IME の文字列は描画と無関係に変わるので、間引きより前に汲む。
+        // マウスと IME の文字列は描画と無関係に変わるので、間引きより前に汲む。
+        #[cfg(target_os = "android")]
+        self.poll_android_pointer();
         #[cfg(all(target_os = "android", feature = "android-game-activity"))]
         self.poll_android_keyboard();
         let elapsed = self.last_frame.elapsed();
@@ -2773,15 +2768,87 @@ impl<A: DeclarativeApp> AppState<A> {
         window.request_redraw();
     }
 
+    /// Android: アプリの Activity が渡してきたマウス ([`crate::android_pointer`]) を、
+    /// デスクトップの `CursorMoved` / `MouseInput` / `MouseWheel` と同じ道で配る。
+    #[cfg(target_os = "android")]
+    fn poll_android_pointer(&mut self) {
+        use crate::android_pointer::PointerEvent;
+        // 座標を論理 px に直せるようになるまで、ためておく。
+        let Some(scale) = self.renderer.as_ref().map(|r| r.scale_factor) else { return };
+        for (mods, ev) in crate::android_pointer::drain() {
+            // 指が主導権を持っている間は見送る (デスクトップと同じ門)。
+            if self.primary_input == PrimaryInput::Touch {
+                continue;
+            }
+            self.dirty = true;
+            if mods != self.modifiers {
+                self.set_modifiers(mods);
+            }
+            match ev {
+                PointerEvent::Moved { x, y } => self.pointer_moved_to(x / scale, y / scale),
+                PointerEvent::Pressed(InputMouseButton::Left) => {
+                    self.primary_input = PrimaryInput::Mouse;
+                    self.press_primary();
+                }
+                PointerEvent::Released(InputMouseButton::Left) => {
+                    self.primary_input = PrimaryInput::None;
+                    let pressed = self.clicks.last();
+                    self.release_primary();
+                    self.click_raises_keyboard(pressed);
+                }
+                PointerEvent::Pressed(InputMouseButton::Right) => self.press_secondary(),
+                PointerEvent::Released(InputMouseButton::Right) => self.release_secondary(),
+                PointerEvent::Pressed(InputMouseButton::Middle) => self.middle_button(true),
+                PointerEvent::Released(InputMouseButton::Middle) => self.middle_button(false),
+                PointerEvent::Wheel { dx, dy } => {
+                    let notch = winit::event::MouseScrollDelta::LineDelta(dx, dy);
+                    let (dx, dy, precise) = crate::input_router::wheel_delta_px(notch);
+                    self.wheel(dx, dy, precise, sabitori_input::WheelPhase::Moved);
+                }
+                PointerEvent::Glide { dx, dy, phase } => self.wheel(dx / scale, dy / scale, true, phase),
+            }
+        }
+    }
+
+    /// Android: マウスのクリック (`pressed`: 押した所と連続回数) でも、指のタップと
+    /// 同じ所でソフトキーボードを出す。外付けキーボードがあれば出さない — 打鍵は
+    /// もう届いていて、選ぶたびに画面の半分が隠れる。
+    #[cfg(target_os = "android")]
+    fn click_raises_keyboard(&mut self, pressed: Option<(sabitori_core::Point, u32)>) {
+        let Some((at, count)) = pressed else { return };
+        let dragged = (self.mouse_x - at.x).hypot(self.mouse_y - at.y) > CLICK_SLOP;
+        if !dragged
+            && !crate::android_keyboard::hardware()
+            && self.app.ime_allowed()
+            && self.app.tap_raises_keyboard(count)
+            && let Some(app) = sabitori_window::android::app()
+            && self.last_build.as_ref().is_some_and(|b| crate::runtime_shared::tap_wants_keyboard(b, at))
+        {
+            app.show_soft_input(false);
+        }
+    }
+
     /// Android (GameActivity): IME の文字列の変化を打鍵に直して流す。キーボードの
     /// 出し入れ (`last_ime_allowed`) に合わせて、読み始め・読み終わりも伝える。
     #[cfg(all(target_os = "android", feature = "android-game-activity"))]
     fn poll_android_keyboard(&mut self) {
         use crate::android_keyboard::KbEvent;
         let Some(app) = sabitori_window::android::app() else { return };
-        crate::android_keyboard::set_active(app, self.last_ime_allowed);
-        for ev in crate::android_keyboard::drain(app) {
+        // 外付けキーボードの打鍵は、アプリが IME を断っていても (`ime_allowed`:
+        // Android ではソフトキーボードを出すかどうか) 焦点のある所に届く。変換した
+        // 文字も同じにする。
+        let hardware = crate::android_keyboard::hardware();
+        let active = if hardware { self.focused_id.is_some() } else { self.last_ime_allowed };
+        crate::android_keyboard::set_active(app, active);
+        // 伏字の欄では分けない: 変換中の文字は平文のまま見える (#61)。
+        let split = hardware && !self.focused_field_is_secure();
+        for ev in crate::android_keyboard::drain(app, split) {
+            self.dirty = true;
             match ev {
+                KbEvent::Preedit { text, cursor } => {
+                    self.dispatch_text_event(&InputEvent::ImePreedit { text, cursor });
+                }
+                KbEvent::Commit(text) => self.dispatch_text_event(&InputEvent::ImeCommit { text }),
                 KbEvent::Text(s) => {
                     for ch in s.chars().filter(|c| !c.is_control()) {
                         self.dispatch_text_event(&InputEvent::CharInput(ch));
@@ -4133,6 +4200,31 @@ impl<A: DeclarativeApp> AppState<A> {
             }
         }
         true
+    }
+
+    /// 中ボタンの押下・解放。アプリへ転送するだけ (CAD系のドラッグパン用途)。#62
+    fn middle_button(&mut self, pressed: bool) {
+        let position = sabitori_core::Point::new(self.mouse_x, self.mouse_y);
+        let button = Some(InputMouseButton::Middle);
+        let ev = if pressed {
+            InputEvent::PointerPressed {
+                id: MOUSE_POINTER_ID,
+                kind: PointerKind::Mouse,
+                position,
+                button,
+                modifiers: self.modifiers,
+                click_count: self.clicks.press_now(position, button, PointerKind::Mouse),
+            }
+        } else {
+            InputEvent::PointerReleased {
+                id: MOUSE_POINTER_ID,
+                kind: PointerKind::Mouse,
+                position,
+                button,
+                modifiers: self.modifiers,
+            }
+        };
+        self.app.on_input(&ev);
     }
 
     /// 右ボタン解放。`on_input` へ転送するだけ (右クリックの意味づけは押下側)。

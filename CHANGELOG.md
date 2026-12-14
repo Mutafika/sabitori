@@ -15,6 +15,22 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Android でマウスとトラックパッドを、指ではなくマウスとして扱えるようにした** (`android_pointer`)。winit の
+  Android はマウスも全部タッチとして渡し、ホイール・右ボタン・ホバーを捨てている。アプリの Activity が
+  `processMotionEvent` で受けたマウスのイベントを `android_pointer::push` に渡すと、ホバー・左/中/右ボタン・
+  引きずり・ホイール・トラックパッドの 2 本指スクロールが、デスクトップと同じ道を通る。外付けキーボードが
+  無いときは、マウスのクリックでもソフトキーボードが出る。
+- **Android の外付けキーボードで、かな漢字変換ができるようにした** (`android_keyboard::set_hardware`)。GameActivity は
+  ソフトキーボードを出している間しか IME に入力欄を渡さないので、外付けキーボードだけで打つとローマ字のまま
+  届いていた。アプリの Activity が入力欄を渡してそのことを知らせると、変換中の文字は `ImePreedit`、確定した
+  文字だけが `ImeCommit` で届く (デスクトップの IME と同じ)。ソフトキーボードの動きは変わらない。
+- `android_keyboard::key_meta`: Android の打鍵の修飾キー。winit は Android で `ModifiersChanged` を出さず、
+  Ctrl・Shift・Alt・Meta がどれも押されていないことになっていた。アプリの Activity が `onKeyDown` / `onKeyUp`
+  で知らせると、その打鍵の修飾キーになる。
+- `ClickCounter::last()`: 最後に数えたクリックの位置と回数。
+
 ## [0.65.1] - 2026-12-14
 
 ### Fixed

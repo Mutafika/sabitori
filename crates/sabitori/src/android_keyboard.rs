@@ -12,6 +12,34 @@
 //! 文字列の先頭にはいつも [`ANCHOR`] を 1 文字置く。空の欄で消すキーを押しても
 //! IME は「消すものが無い」と何も言ってこないので、消せる 1 文字を見せておき、
 //! それが消えたら「消すキーが押された」と読む。
+//!
+//! # 外付けキーボード
+//!
+//! IME は、入力欄 (`InputConnection`) を渡された画面の打鍵だけを変換する。
+//! GameActivity がそれを渡すのはソフトキーボードを出している間だけで、出さずに
+//! 外付けキーボードで打つと、日本語にしてあってもローマ字のまま届く。渡すかどうかを
+//! 決めるのは Java 側なので、アプリの Activity が外付けキーボードのあるときにも渡し
+//! (`InputEnabledSurfaceView.onCreateInputConnection` を上書きする)、そのことを
+//! [`set_hardware`] で知らせる。知らされている間は、
+//!
+//! - 焦点があれば、ソフトキーボードを出していなくても文字列を読む。
+//! - 変換中の文字は打たずに [`KbEvent::Preedit`]、確定した文字だけを
+//!   [`KbEvent::Commit`] で渡す (デスクトップの IME と同じ)。IME が使わなかった
+//!   打鍵は、いつもどおり winit から届く。
+//!
+//! IME によっては、英語でも単語を変換中として抱え、直し、前の語を取り直す
+//! (Samsung のキーボード: `com` のあとの `d` が `comcomd` になった)。端末のように
+//! 打ったまま届いてほしいアプリは、IME の言語が英語のときの打鍵を、描画面の
+//! `onKeyPreIme` で IME を通さずに Activity へ渡すとよい。
+//!
+//! winit は Android の修飾キーも知らせない。アプリの Activity が `onKeyDown` /
+//! `onKeyUp` で [`key_meta`] を呼べば、その打鍵の修飾キーになる。
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use sabitori_input::Modifiers;
 
 /// IME の編集文字列から読み取った入力。
 #[derive(Debug, PartialEq)]
@@ -22,6 +50,95 @@ pub enum KbEvent {
     Backspace,
     /// 改行キー。
     Enter,
+    /// 変換中の文字 (`InputEvent::ImePreedit`) と、その中のカーソル (バイト位置)。
+    /// 空なら、変換が終わった。外付けキーボードのときだけ ([`set_hardware`])。
+    Preedit { text: String, cursor: Option<(usize, usize)> },
+    /// 変換から確定した文字 (`InputEvent::ImeCommit`)。
+    Commit(String),
+}
+
+/// いまの入力欄が、外付けキーボードのためのもの ([`set_hardware`])。
+static HARDWARE: AtomicBool = AtomicBool::new(false);
+
+/// Java 側が IME に渡した入力欄が、外付けキーボードで打つためのもの (ソフト
+/// キーボードは出していない) かどうか。モジュールの説明を参照。どのスレッドから
+/// 呼んでもよい。
+pub fn set_hardware(on: bool) {
+    if HARDWARE.swap(on, Ordering::AcqRel) != on {
+        crate::wake::wake();
+    }
+}
+
+/// [`set_hardware`] で知らされた、今の状態。
+pub fn hardware() -> bool {
+    HARDWARE.load(Ordering::Acquire)
+}
+
+/// まだ winit から届いていない打鍵の、押下か離しかと修飾キー。
+static KEYS: Mutex<VecDeque<(bool, i32)>> = Mutex::new(VecDeque::new());
+
+/// 打鍵を winit に渡す直前に、その修飾キー (`KeyEvent.getMetaState()`) を知らせる。
+/// 音量キーは winit が渡してこないので、知らせない。
+pub fn key_meta(pressed: bool, meta: i32) {
+    if let Ok(mut keys) = KEYS.lock() {
+        keys.push_back((pressed, meta));
+    }
+}
+
+/// winit から届いた打鍵の修飾キー。知らされていなければ `None`。
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn take_key_meta(pressed: bool) -> Option<Modifiers> {
+    take_meta(&mut *KEYS.lock().ok()?, pressed)
+}
+
+/// 打鍵は 1 つずつ同じ順で届く。押下と離しが食い違ったら、どこかで 1 つ落ちている
+/// ので、合う所まで捨てる。
+fn take_meta(keys: &mut VecDeque<(bool, i32)>, pressed: bool) -> Option<Modifiers> {
+    while let Some((down, meta)) = keys.pop_front() {
+        if down == pressed {
+            return Some(crate::android_pointer::modifiers_of(meta));
+        }
+    }
+    None
+}
+
+/// 編集文字列のある時点の姿。範囲は Java の数え方 (UTF-16 の単位)。
+#[derive(Debug, Clone, Copy)]
+pub struct Field<'a> {
+    pub text: &'a str,
+    /// 変換中の範囲。
+    pub composing: Option<(usize, usize)>,
+    /// 選択範囲 (カーソル)。
+    pub selection: (usize, usize),
+}
+
+/// UTF-16 で `at` 単位目の、バイト位置。
+fn byte_at(text: &str, at: usize) -> usize {
+    let mut units = 0;
+    for (i, ch) in text.char_indices() {
+        if units >= at {
+            return i;
+        }
+        units += ch.len_utf16();
+    }
+    text.len()
+}
+
+/// 変換中の文字と、その中のカーソル (バイト位置)。
+type Marked = (String, Option<(usize, usize)>);
+
+impl Field<'_> {
+    /// 変換中の文字を抜いた文字列と、変換中の文字。
+    fn split(&self) -> (String, Marked) {
+        let order = |(a, b): (usize, usize)| (byte_at(self.text, a.min(b)), byte_at(self.text, a.max(b)));
+        let Some((start, end)) = self.composing.map(order).filter(|(a, b)| a < b) else {
+            return (self.text.to_string(), (String::new(), None));
+        };
+        let (from, to) = order(self.selection);
+        let cursor = (from >= start && to <= end).then(|| (from - start, to - start));
+        let plain = [&self.text[..start], &self.text[end..]].concat();
+        (plain, (self.text[start..end].to_string(), cursor))
+    }
 }
 
 /// 文字列の先頭に置く 1 文字 (モジュールの説明を参照)。
@@ -70,12 +187,39 @@ pub struct Reader {
     last: String,
     /// 見せ直しを頼んで、まだ届いていない: 頼んだときの文字列。
     pending: Option<String>,
+    /// 前回の変換中の文字 ([`read_field`](Reader::read_field))。
+    marked: Marked,
 }
 
 impl Reader {
     /// 見せ直しを頼んだところから読み始める。`now` はそのときの文字列。
     pub fn after_reset(now: &str) -> Self {
-        Reader { last: now.to_string(), pending: Some(now.to_string()) }
+        Reader { last: now.to_string(), pending: Some(now.to_string()), marked: Marked::default() }
+    }
+
+    /// [`read`](Reader::read) に、変換中の文字を分けることを足したもの: 変換中の
+    /// 文字は打たずに [`KbEvent::Preedit`] で、そこから確定した文字は
+    /// [`KbEvent::Commit`] で渡す。`split` が偽なら分けない (変換中の文字も打つ)。
+    pub fn read_field(&mut self, field: Field<'_>, split: bool) -> (Vec<KbEvent>, bool) {
+        let composing = field.composing.is_some_and(|(a, b)| a != b);
+        let (plain, marked) = if split { field.split() } else { (field.text.to_string(), Marked::default()) };
+        let (edits, ask) = self.read(&plain, composing);
+        let was = std::mem::replace(&mut self.marked, marked.clone());
+        let composed = !was.0.is_empty();
+        let mut out = Vec::new();
+        // 文字が変わるなら、変換中の表示を先に消す (winit も確定の直前に空を送る)。
+        if composed && (!edits.is_empty() || marked.0.is_empty()) {
+            out.push(KbEvent::Preedit { text: String::new(), cursor: None });
+        }
+        let edited = !edits.is_empty();
+        out.extend(edits.into_iter().map(|e| match e {
+            KbEvent::Text(s) if composed => KbEvent::Commit(s),
+            e => e,
+        }));
+        if !marked.0.is_empty() && (edited || marked != was) {
+            out.push(KbEvent::Preedit { text: marked.0, cursor: marked.1 });
+        }
+        (out, ask)
     }
 
     /// 文字列が `now` (`composing`: 変換中) になっていた。打鍵に直したものと、
@@ -129,7 +273,7 @@ mod live {
     use sabitori_window::android::AndroidApp;
     use winit::platform::android::activity::input::{ImeOptions, InputType, TextInputAction, TextInputState, TextSpan};
 
-    use super::{ANCHOR, KbEvent, Reader};
+    use super::{ANCHOR, Field, KbEvent, Reader};
 
     thread_local! {
         /// `None`: キーボードを出していない。
@@ -167,13 +311,18 @@ mod live {
         });
     }
 
-    /// 前回からの入力。
-    pub fn drain(app: &AndroidApp) -> Vec<KbEvent> {
+    /// 前回からの入力。`split`: 変換中の文字を分けて渡す ([`Reader::read_field`])。
+    pub fn drain(app: &AndroidApp, split: bool) -> Vec<KbEvent> {
         READER.with(|reader| {
             let mut reader = reader.borrow_mut();
             let Some(reader) = reader.as_mut() else { return Vec::new() };
             let state = app.text_input_state();
-            let (events, ask) = reader.read(&state.text, state.compose_region.is_some());
+            let field = Field {
+                text: &state.text,
+                composing: state.compose_region.map(|r| (r.start, r.end)),
+                selection: (state.selection.start, state.selection.end),
+            };
+            let (events, ask) = reader.read_field(field, split);
             if ask {
                 reset(app);
             }
@@ -280,5 +429,106 @@ mod tests {
         let long = format!(" {}", "x".repeat(KEEP + 1));
         assert!(delta(" ", &long, false).1);
         assert!(!delta(" ", &long, true).1);
+    }
+
+    fn preedit(s: &str, at: usize) -> KbEvent {
+        KbEvent::Preedit { text: s.to_string(), cursor: Some((at, at)) }
+    }
+
+    fn no_preedit() -> KbEvent {
+        KbEvent::Preedit { text: String::new(), cursor: None }
+    }
+
+    /// `text` のうち `from..to` (UTF-16) が変換中で、カーソルはその後ろ。
+    fn composing(text: &str, from: usize, to: usize) -> Field<'_> {
+        Field { text, composing: Some((from, to)), selection: (to, to) }
+    }
+
+    fn settled(text: &str) -> Field<'_> {
+        let end = text.encode_utf16().count();
+        Field { text, composing: None, selection: (end, end) }
+    }
+
+    /// 外付けキーボードで「日本」と打つ: 変換中の文字は 1 つも打たれず、確定した
+    /// 文字だけが 1 回で届く。
+    #[test]
+    fn a_hardware_composition_is_shown_and_only_its_result_is_typed() {
+        let mut r = Reader::after_reset(" ");
+        assert_eq!(r.read_field(composing(" n", 1, 2), true).0, vec![preedit("n", 1)]);
+        assert_eq!(r.read_field(composing(" に", 1, 2), true).0, vec![preedit("に", 3)]);
+        assert_eq!(r.read_field(composing(" にほん", 1, 4), true).0, vec![preedit("にほん", 9)]);
+        // 変わっていなければ何も言わない。
+        assert_eq!(r.read_field(composing(" にほん", 1, 4), true).0, vec![]);
+        assert_eq!(r.read_field(composing(" 日本", 1, 3), true).0, vec![preedit("日本", 6)]);
+        assert_eq!(
+            r.read_field(settled(" 日本"), true).0,
+            vec![no_preedit(), KbEvent::Commit("日本".into())]
+        );
+        assert_eq!(r.read_field(settled(" 日本"), true).0, vec![]);
+    }
+
+    /// 確定と次の変換の始まりを、1 度に読んだとき。
+    #[test]
+    fn a_commit_and_the_next_composition_read_at_once_keep_their_order() {
+        let mut r = Reader::after_reset(" ");
+        r.read_field(composing(" 日本", 1, 3), true);
+        assert_eq!(
+            r.read_field(composing(" 日本ご", 3, 4), true).0,
+            vec![no_preedit(), KbEvent::Commit("日本".into()), preedit("ご", 3)]
+        );
+    }
+
+    /// 変換をやめたら表示を消すだけで、何も打たない・消さない。
+    #[test]
+    fn an_abandoned_composition_types_nothing() {
+        let mut r = Reader::after_reset(" ");
+        r.read_field(composing(" に", 1, 2), true);
+        assert_eq!(r.read_field(settled(" "), true).0, vec![no_preedit()]);
+    }
+
+    /// 変換を経ずに足された文字は、打った文字。
+    #[test]
+    fn text_put_in_without_a_composition_is_typed() {
+        let mut r = Reader::after_reset(" ");
+        assert_eq!(r.read_field(settled(" 、"), true).0, vec![text("、")]);
+    }
+
+    /// 変換中の範囲は UTF-16 の数え方で来る (絵文字は 2 つに数える)。
+    #[test]
+    fn the_composing_range_is_counted_the_way_java_counts() {
+        let mut r = Reader::after_reset(" 😀");
+        assert_eq!(r.read_field(composing(" 😀に", 3, 4), true).0, vec![preedit("に", 3)]);
+    }
+
+    /// 長い確定のあとの見せ直しは、変換中には頼まない。
+    #[test]
+    fn the_field_is_not_reset_under_a_composition() {
+        let long = format!(" {}", "字".repeat(KEEP + 1));
+        let n = KEEP + 2;
+        let mut r = Reader::after_reset(" ");
+        assert!(!r.read_field(composing(&long, 1, n), true).1);
+        assert!(r.read_field(settled(&long), true).1);
+    }
+
+    /// ソフトキーボード (分けない) は、これまでどおり変換中の文字も打つ。
+    #[test]
+    fn the_soft_keyboard_still_types_what_is_being_composed() {
+        let mut r = Reader::after_reset(" ");
+        assert_eq!(r.read_field(composing(" に", 1, 2), false).0, vec![text("に")]);
+        assert_eq!(r.read_field(settled(" 二"), false).0, vec![KbEvent::Backspace, text("二")]);
+    }
+
+    #[test]
+    fn each_key_gets_the_modifiers_it_was_pressed_with() {
+        // Ctrl を押して C、どちらも離す。読むのが遅れても C は Ctrl 付き。
+        let mut keys = VecDeque::from([(true, 0x1000), (true, 0x1000), (false, 0x1000), (false, 0)]);
+        assert!(take_meta(&mut keys, true).unwrap().ctrl);
+        assert!(take_meta(&mut keys, true).unwrap().ctrl);
+        assert!(take_meta(&mut keys, false).unwrap().ctrl);
+        assert!(!take_meta(&mut keys, false).unwrap().ctrl);
+        assert_eq!(take_meta(&mut keys, true), None);
+        // 1 つ落ちても、次の押下で揃う。
+        let mut keys = VecDeque::from([(false, 0), (true, 0x1)]);
+        assert!(take_meta(&mut keys, true).unwrap().shift);
     }
 }
