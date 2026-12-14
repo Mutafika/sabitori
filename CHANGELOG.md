@@ -15,6 +15,8 @@
 
 ## [Unreleased]
 
+## [0.65.1] - 2026-12-14
+
 ### Fixed
 
 - 焦点のある `text_area` がホイールでスクロールできなかった。キャレットを見える位置に保つ処理が毎フレーム
@@ -25,6 +27,12 @@
   字ごとのバイト位置 (`GlyphHit` と字の色の範囲) が cosmic-text の「その行の中での位置」のままで、2 行目以降も
   1 行目と同じ番号を持っていた。先頭から数十バイトを選ぶと、どの行も行頭から同じバイト数だけ塗られた。
   行の始まりを足して、本文全体のバイト位置にする (テキスト入力の側と同じ数え方)。
+
+### Security
+
+- 依存の serde_json を、脆弱性 (RUSTSEC-2026-0649 / 0650 / 0659) の直った 1.0.157 へ上げた。0649 / 0650 は
+  `raw_value` 機能が要り、sabitori は有効にしていない。0659 は、`sabitori-net` の `json` でキーが `bool` の map に
+  読むときだけ起きる。**利用側のアプリは自分の `Cargo.lock` で版が決まる**ので、`cargo update -p serde_json` を流すこと。
 
 ## [0.65.0] - 2026-12-14
 
@@ -5562,7 +5570,8 @@ GPU レンダリングの GUI として表現する Rust フレームワーク�
 - cargo-deny（AGPL/GPL 系を排除）/ cargo-about / NOTICE / 第三者ライセンス html
 - README / ROADMAP（英語版 + 日本語版 + 言語切替リンク）
 
-[Unreleased]: https://github.com/Mutafika/sabitori/compare/v0.65.0...HEAD
+[Unreleased]: https://github.com/Mutafika/sabitori/compare/v0.65.1...HEAD
+[0.65.1]: https://github.com/Mutafika/sabitori/compare/v0.65.0...v0.65.1
 [0.65.0]: https://github.com/Mutafika/sabitori/compare/v0.64.4...v0.65.0
 [0.64.4]: https://github.com/Mutafika/sabitori/compare/v0.64.3...v0.64.4
 [0.64.3]: https://github.com/Mutafika/sabitori/compare/v0.64.2...v0.64.3
