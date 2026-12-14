@@ -598,6 +598,18 @@ pub trait DeclarativeApp: 'static {
     /// a focused field).
     fn ime_allowed(&self) -> bool { true }
 
+    /// Android: 焦点を受ける所のタップで、ソフトキーボードを出すか。`click_count` は
+    /// 連続タップの何回目か。そのタップの `on_click` の後に聞く。
+    ///
+    /// 読むことの多い所 (端末の本体など) で、タップは選ぶだけ、ダブルタップで出す、に
+    /// するなら `click_count >= 2` を返す。`false` は「このタップでは出さない」だけで、
+    /// 出ているキーボードはそのまま ([`ime_allowed`](Self::ime_allowed) の偽はしまう)。
+    /// 既定は `true`。
+    ///
+    /// iOS では聞かない: キーボードを持つ隠しの欄が外付けキーボードの打鍵も受けるので、
+    /// タップで出さないと外付けでも打てなくなる。
+    fn tap_raises_keyboard(&self, _click_count: u32) -> bool { true }
+
     /// Called every frame with delta time. Use for animation ticking.
     fn tick(&mut self, _dt: f32) {}
 
@@ -4693,7 +4705,9 @@ impl<A: DeclarativeApp> AppState<A> {
                                 if is_cancel {
                                     sv.cancel_fling();
                                 } else {
-                                    sv.end_drag();
+                                    // 最後の動きから離すまで。止めてから離したなら、滑らせない。
+                                    let still = td.last_move_time.map_or(0.0, |t| t.elapsed().as_secs_f32());
+                                    sv.end_drag_after(still);
                                 }
                             }
                         if !long_press_taken && !is_cancel && !td.moved_beyond_slop && td.select.is_none() {
@@ -4723,6 +4737,7 @@ impl<A: DeclarativeApp> AppState<A> {
                             // 出す機会が無かった。タップへの応答なら明示の要求で通る
                             #[cfg(target_os = "android")]
                             if self.app.ime_allowed()
+                                && self.app.tap_raises_keyboard(td.click_count)
                                 && let Some(app) = sabitori_window::android::app()
                                 && self.last_build.as_ref().is_some_and(|b| {
                                     crate::runtime_shared::tap_wants_keyboard(b, sabitori_core::Point::new(sx, sy))
