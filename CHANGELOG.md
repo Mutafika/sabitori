@@ -15,6 +15,8 @@
 
 ## [Unreleased]
 
+## [0.65.0] - 2026-12-14
+
 ### Added
 
 - **`DeclarativeApp::tap_raises_keyboard(click_count)`** (Android)。焦点を受ける所のタップでソフトキーボードを
@@ -5549,7 +5551,8 @@ GPU レンダリングの GUI として表現する Rust フレームワーク�
 - cargo-deny（AGPL/GPL 系を排除）/ cargo-about / NOTICE / 第三者ライセンス html
 - README / ROADMAP（英語版 + 日本語版 + 言語切替リンク）
 
-[Unreleased]: https://github.com/Mutafika/sabitori/compare/v0.64.4...HEAD
+[Unreleased]: https://github.com/Mutafika/sabitori/compare/v0.65.0...HEAD
+[0.65.0]: https://github.com/Mutafika/sabitori/compare/v0.64.4...v0.65.0
 [0.64.4]: https://github.com/Mutafika/sabitori/compare/v0.64.3...v0.64.4
 [0.64.3]: https://github.com/Mutafika/sabitori/compare/v0.64.2...v0.64.3
 [0.64.2]: https://github.com/Mutafika/sabitori/compare/v0.64.1...v0.64.2
