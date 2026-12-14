@@ -494,6 +494,11 @@ impl ClickCounter {
         self.press(web_time::Instant::now(), position, button, kind)
     }
 
+    /// 直前の押下の位置と、その連続回数。
+    pub fn last(&self) -> Option<(Point, u32)> {
+        self.last.as_ref().map(|p| (p.position, p.count))
+    }
+
     /// 数え直す。フォーカスを失った、モーダルが開いた、など「前のクリックと
     /// 繋げたくない」境界で呼ぶ。
     pub fn reset(&mut self) {

@@ -103,6 +103,9 @@ mod ios_frame_clock;
 /// Android のソフトキーボードから文字を受け取る (GameActivity)。差分の計算は
 /// どこでも試せるように、gate の外に置いてある。
 pub mod android_keyboard;
+/// Android のマウス・トラックパッドを、指ではなくマウスとして受け取る (winit の
+/// Android はどれも指にする)。読み替えはどこでも試せるように、gate の外に置いてある。
+pub mod android_pointer;
 /// Android の入口: `android_main` で `android::init(app)` を呼んでから `run_*`。
 #[cfg(target_os = "android")]
 pub use sabitori_window::android;
