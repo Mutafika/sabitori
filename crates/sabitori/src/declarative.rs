@@ -1599,6 +1599,22 @@ impl<A: DeclarativeApp> AppState<A> {
 #[cfg(any(target_os = "ios", target_os = "android"))]
 const MOBILE_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// iOS の裏にいるあいだ、この周回を休むか (休む周回は**時刻を予約しない**)。
+///
+/// winit の iOS の予約は、間隔 0.1µs の繰り返しタイマーの次の時刻を動かす作り。
+/// 予約したままアプリが OS に止められると、戻った瞬間に CoreFoundation が、止まって
+/// いた時間を 0.1µs ずつ足して数え直す。その間メインスレッドは動かない — iPad
+/// (M1) で、止まっていた 10 分につき約 2 秒。mearie は 1.8 時間ぶりに戻したとき、
+/// 画面を出す制限の 10 秒を超えて終了させられた (0x8BADF00D, 2026-12-01)。
+///
+/// 回すのは、裏に回った直後の 1 周 (`parked` が下りている) と、`wake` で起こされた
+/// ときだけ。ほかの理由で起きた周回まで回すと、iPad では周回のすぐ後に毎回起こされる
+/// ので、止められるまで回り続ける。
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+fn nap_in_background(parked: bool, woken: bool) -> bool {
+    parked && !woken
+}
+
 impl<A: DeclarativeApp> ApplicationHandler for AppState<A> {
     /// ホットリロードのパッチが当たったとき、`run_declarative` が張った
     /// `EventLoopProxy` から届く。ループは待機中 `ControlFlow::Wait` で寝ている
@@ -1787,6 +1803,9 @@ impl<A: DeclarativeApp> ApplicationHandler for AppState<A> {
                 if self.occluded != occluded {
                     self.occluded = occluded;
                     self.app.on_visibility_changed(!occluded);
+                    // iOS: 裏に回った直後の 1 周は、寝ていても必ず回す
+                    // (止められる前に、アプリが最後の変化を汲めるように)。
+                    self.parked = false;
                     if !occluded {
                         // 隠れているあいだの変化をまとめてここで出す。
                         self.dirty = true;
@@ -2458,7 +2477,14 @@ impl<A: DeclarativeApp> ApplicationHandler for AppState<A> {
         let ticked = crate::ios_frame_clock::running();
         #[cfg(not(target_os = "ios"))]
         let ticked = false;
-        if ticked {
+        // iOS: 裏にいるあいだは時刻を予約しない ([`nap_in_background`])。回すのは
+        // 裏に回った直後の 1 周と、`sabitori::wake` で起こされたときだけ。
+        if cfg!(target_os = "ios") && self.occluded {
+            if nap_in_background(self.parked, crate::wake::pending()) {
+                event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
+                return;
+            }
+        } else if ticked {
             #[cfg(target_os = "ios")]
             if !(crate::ios_frame_clock::take_due() && elapsed + std::time::Duration::from_millis(2) >= target) {
                 event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
@@ -2658,9 +2684,15 @@ impl<A: DeclarativeApp> ApplicationHandler for AppState<A> {
         // Schedule the next wakeup at the 16ms boundary. Without this the
         // loop would either spin (Poll) or sleep forever (Wait).
         //
-        // Android: 裏にいるあいだは描く先が無い。起こされるまで寝る (電池)。
-        #[cfg(target_os = "android")]
+        // 携帯: 裏にいるあいだは描く先が無い。起こされるまで寝る。Android は電池の
+        // ため、iOS は戻ったときに固まらないため ([`nap_in_background`])。
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         if self.occluded {
+            #[cfg(target_os = "ios")]
+            {
+                self.parked = true;
+                crate::ios_frame_clock::run(None);
+            }
             event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
             return;
         }
@@ -8490,6 +8522,15 @@ mod draw_gate_tests {
         g.occluded = false;
         g.dirty = true;
         assert!(!g.extras_only(true), "主窓が見えていれば普段の道 (must_draw) で描く");
+    }
+
+    /// iOS の裏: 裏に回った直後の 1 周と起こされたときだけ回し、あとは休む。
+    /// (休む周回が時刻を予約しないことは、呼ぶ側の `ControlFlow::Wait`。)
+    #[test]
+    fn a_backgrounded_ios_app_runs_once_then_only_when_woken() {
+        assert!(!nap_in_background(false, false), "裏に回った直後は、寝ていても 1 周回す");
+        assert!(nap_in_background(true, false), "その後は、ほかの理由で起きても休む");
+        assert!(!nap_in_background(true, true), "`wake` で起こされたら回す");
     }
 
     /// **見えていない窓では、どの理由があっても描かない** (#79)。
