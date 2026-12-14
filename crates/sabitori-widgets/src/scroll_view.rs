@@ -17,6 +17,8 @@ pub struct ScrollView {
     /// Fling velocity in px/sec along each axis. Non-zero during inertia.
     velocity_x: f32,
     velocity_y: f32,
+    /// 指の直前の動き `(dt, dx, dy)`。[`FLING_WINDOW`] 分だけ持つ。離した速さはここから。
+    moves: std::collections::VecDeque<(f32, f32, f32)>,
     /// Whether the user is actively dragging (suppresses fling integration).
     pub scrolling: bool,
 }
@@ -28,6 +30,13 @@ const FLING_EPSILON: f32 = 5.0;
 /// Hard cap on captured drag velocity (px/sec). Prevents pathological
 /// micro-samples from producing runaway flings.
 const MAX_FLING_VELOCITY: f32 = 8000.0;
+/// 離した速さを測る長さ (秒)。直前の 1 回だけで測ると、描画の間にたまってまとめて
+/// 届いた動き (間隔がほぼ 0) で速さが跳ね、同じ弾き方でも滑る距離が毎回変わる。
+/// 動きがこれより長く途切れたら、指は止まっていた (離しても滑らない)。
+const FLING_WINDOW: f32 = 0.1;
+/// 動き 1 回の間隔の下限 (秒)。動きは画面の書き換えごとに 1 回届く (速くて 120Hz) ので、
+/// これより詰まって見えるのは、まとめて処理したから。
+const MIN_MOVE_INTERVAL: f32 = 1.0 / 120.0;
 /// Rubber-band coefficient. Higher = stiffer resistance.
 /// iOS-style asymptote: `displayed = sign * (1 - 1/(k*|raw|/dim + 1)) * dim`.
 const RUBBER_COEFF: f32 = 0.55;
@@ -72,6 +81,7 @@ impl ScrollView {
             scroll_y: Animated::new(0.0).with_spring(spring),
             velocity_x: 0.0,
             velocity_y: 0.0,
+            moves: std::collections::VecDeque::new(),
             scrolling: false,
         }
     }
@@ -186,6 +196,7 @@ impl ScrollView {
     pub fn begin_drag(&mut self) {
         self.velocity_x = 0.0;
         self.velocity_y = 0.0;
+        self.moves.clear();
         self.scrolling = true;
     }
 
@@ -202,8 +213,37 @@ impl ScrollView {
         let max_y = self.max_scroll_y();
         let vw = self.viewport_width;
         let vh = self.viewport_height;
-        drag_axis(&mut self.scroll_x, &mut self.velocity_x, dx, dt, max_x, vw);
-        drag_axis(&mut self.scroll_y, &mut self.velocity_y, dy, dt, max_y, vh);
+        drag_axis(&mut self.scroll_x, dx, max_x, vw);
+        drag_axis(&mut self.scroll_y, dy, max_y, vh);
+        self.track_velocity(dx, dy, dt);
+        if max_x <= 0.0 {
+            self.velocity_x = 0.0;
+        }
+        if max_y <= 0.0 {
+            self.velocity_y = 0.0;
+        }
+    }
+
+    /// 離したときに滑らせる速さ: 直前 [`FLING_WINDOW`] の平均。`dt` が 0 の動き
+    /// (指を付けて最初の 1 回) は、いつからの動きか分からないので数えない。
+    fn track_velocity(&mut self, dx: f32, dy: f32, dt: f32) {
+        if dt >= FLING_WINDOW {
+            self.moves.clear();
+        } else if dt > 0.0 {
+            self.moves.push_back((dt, dx, dy));
+        }
+        let mut time: f32 = self.moves.iter().map(|m| m.0).sum();
+        while let Some(&(first, ..)) = self.moves.front()
+            && time - first >= FLING_WINDOW
+        {
+            time -= first;
+            self.moves.pop_front();
+        }
+        let time = time.max(self.moves.len() as f32 * MIN_MOVE_INTERVAL);
+        let (x, y) = self.moves.iter().fold((0.0, 0.0), |(x, y), m| (x + m.1, y + m.2));
+        let speed = |d: f32| if time > 0.0 { (d / time).clamp(-MAX_FLING_VELOCITY, MAX_FLING_VELOCITY) } else { 0.0 };
+        self.velocity_x = speed(x);
+        self.velocity_y = speed(y);
     }
 
     /// Finish a touch drag. If the displayed scroll is past a boundary,
@@ -211,6 +251,7 @@ impl ScrollView {
     /// `velocity` captured from [`drag_by`] so the next [`tick`] flings.
     pub fn end_drag(&mut self) {
         self.scrolling = false;
+        self.moves.clear();
         // Compute bounds first — `&mut self.scroll_*` below blocks any
         // `self.max_scroll_*()` read.
         let max_x = self.max_scroll_x();
@@ -219,10 +260,21 @@ impl ScrollView {
         end_drag_axis(&mut self.scroll_y, &mut self.velocity_y, max_y);
     }
 
+    /// [`Self::end_drag`]、最後の動きから `still` 秒たって離したとき。指が止まって
+    /// いたなら、止まる前の速さで滑り出さない。
+    pub fn end_drag_after(&mut self, still: f32) {
+        if still >= FLING_WINDOW {
+            self.velocity_x = 0.0;
+            self.velocity_y = 0.0;
+        }
+        self.end_drag();
+    }
+
     /// Cancel any in-progress fling (e.g. on `TouchPhase::Cancelled`).
     pub fn cancel_fling(&mut self) {
         self.velocity_x = 0.0;
         self.velocity_y = 0.0;
+        self.moves.clear();
         self.scrolling = false;
         // Snap back to bounds if we were past them.
         let cx = self.scroll_x.value().clamp(0.0, self.max_scroll_x());
@@ -375,9 +427,7 @@ fn scrollbar_metrics(scroll: f32, content: f32, viewport: f32) -> (f32, f32) {
 /// 収まっている向きに弾まない)。
 fn drag_axis(
     anim: &mut Animated<f32>,
-    velocity: &mut f32,
     delta: f32,
-    dt: f32,
     max_scroll: f32,
     viewport: f32,
 ) {
@@ -397,12 +447,6 @@ fn drag_axis(
         raw_new
     };
     anim.set_immediate(displayed_new);
-
-    if dt > 0.0 {
-        let instant = delta / dt;
-        let mixed = *velocity * 0.3 + instant * 0.7;
-        *velocity = mixed.clamp(-MAX_FLING_VELOCITY, MAX_FLING_VELOCITY);
-    }
 }
 
 /// Handle the end-of-drag transition for one axis: if past a boundary, the
@@ -511,6 +555,53 @@ mod wheel_room_tests {
         assert!(!sv.can_consume_wheel(0.0, -20.0));
         assert!(!sv.can_consume_wheel(0.0, 20.0));
         assert!(!sv.can_consume_wheel(-20.0, 0.0));
+    }
+}
+
+#[cfg(test)]
+mod fling_tests {
+    use super::*;
+
+    /// `moves` (`(dy, dt)`) で引いて離した後の速さ。
+    fn lifted(moves: &[(f32, f32)]) -> f32 {
+        let mut sv = ScrollView::new(300.0, 100_000.0);
+        sv.scroll_y.set_immediate(50_000.0);
+        sv.begin_drag();
+        for &(dy, dt) in moves {
+            sv.drag_by(0.0, dy, dt);
+        }
+        sv.end_drag();
+        sv.velocity_y
+    }
+
+    /// 同じ弾き方なら、動きが 1 つずつ届いても、描画の間にたまって 2 つずつまとめて
+    /// 届いても、ほぼ同じ速さで滑る (前は最後の 1 回の間隔だけで決まり、上限まで跳ねた)。
+    #[test]
+    fn bunched_moves_lift_at_the_same_speed() {
+        let f = 1.0 / 120.0;
+        let one_by_one: Vec<_> = std::iter::once((20.0, 0.0)).chain((0..9).map(|_| (20.0, f))).collect();
+        let bunched: Vec<_> = (0..5).flat_map(|i| [(20.0, if i == 0 { 0.0 } else { 2.0 * f }), (20.0, 3e-5)]).collect();
+        let (a, b) = (lifted(&one_by_one), lifted(&bunched));
+        assert!((a - 2400.0).abs() < 1.0, "{a}");
+        assert!((b / a - 1.0).abs() < 0.2, "{a} と {b}");
+        // 全部がひとまとめでも、際限なく速くはならない。
+        let c = lifted(&[(20.0, 0.0), (20.0, 3e-5), (20.0, 3e-5), (20.0, 3e-5)]);
+        assert!((c / a - 1.0).abs() < 0.2, "{a} と {c}");
+    }
+
+    /// 引いてから指を止めて離したら滑らない。弾く前のゆっくりした動きは数えない。
+    #[test]
+    fn only_the_last_moments_count() {
+        let mut sv = ScrollView::new(300.0, 1000.0);
+        sv.begin_drag();
+        for _ in 0..5 {
+            sv.drag_by(0.0, -20.0, 0.008);
+        }
+        sv.end_drag_after(0.3);
+        assert_eq!(sv.velocity_y, 0.0);
+        let mut moves = vec![(1.0, 0.016); 30];
+        moves.extend([(20.0, 0.01); 12]);
+        assert!((lifted(&moves) - 2000.0).abs() < 1.0);
     }
 }
 
