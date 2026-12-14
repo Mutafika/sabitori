@@ -93,6 +93,16 @@ thread_local! {
     static DRAG_OUT_IMAGE: RefCell<Option<DragOutImage>> = const { RefCell::new(None) };
 }
 
+/// 左のボタンが**今、本当に**押されているか (OS に聞く。ランタイムの覚えではない)。
+///
+/// ランタイムの「押している」は離しを取りこぼすと残る (押している間に別のアプリが
+/// 前に出たときなど)。それを信じてファイルの OS ドラッグを始めると、ボタンを
+/// 押していないので、始めた瞬間にカーソルの下へ落ちる — デスクトップの上なら
+/// Finder がファイルを移してしまう。
+pub(crate) fn primary_button_held() -> bool {
+    NSEvent::pressedMouseButtons() & 1 != 0
+}
+
 /// 窓の外へ持ち出すドラッグの絵を置く (`None` で片付ける)。
 pub(crate) fn set_drag_out_image(image: Option<DragOutImage>) {
     DRAG_OUT_IMAGE.with(|slot| *slot.borrow_mut() = image);
@@ -249,6 +259,8 @@ pub fn start_file_drag(window: &winit::window::Window, paths: &[&Path]) -> bool 
 /// [`start_file_drag`] と違い移すことも許すので、Finder は自分の窓どうしと同じく
 /// 決める: 同じボリュームなら移し、違えば写す (⌥ で写す、⌘ で移す)。移したときは
 /// 受け側が動かすので、こちらで消す物は無い。
+///
+/// 左のボタンを押していなければ始めずに `false` (どの `start_file_drag*` も同じ)。
 pub fn start_file_drag_movable(window: &winit::window::Window, paths: &[&Path]) -> bool {
     start_drag(window, paths, None, copy_or_move())
 }
@@ -282,6 +294,9 @@ fn start_drag(
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     if paths.is_empty() { return false; }
+    // ボタンを押していないなら始めない。始めた瞬間にカーソルの下へ落ち、受け側が
+    // 移せばファイルが元の場所から消える ([`primary_button_held`])。
+    if !primary_button_held() { return false; }
 
     let handle = match window.window_handle() {
         Ok(h) => h,

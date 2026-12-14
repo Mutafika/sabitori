@@ -598,6 +598,18 @@ pub trait DeclarativeApp: 'static {
     /// a focused field).
     fn ime_allowed(&self) -> bool { true }
 
+    /// Android: 焦点を受ける所のタップで、ソフトキーボードを出すか。`click_count` は
+    /// 連続タップの何回目か。そのタップの `on_click` の後に聞く。
+    ///
+    /// 読むことの多い所 (端末の本体など) で、タップは選ぶだけ、ダブルタップで出す、に
+    /// するなら `click_count >= 2` を返す。`false` は「このタップでは出さない」だけで、
+    /// 出ているキーボードはそのまま ([`ime_allowed`](Self::ime_allowed) の偽はしまう)。
+    /// 既定は `true`。
+    ///
+    /// iOS では聞かない: キーボードを持つ隠しの欄が外付けキーボードの打鍵も受けるので、
+    /// タップで出さないと外付けでも打てなくなる。
+    fn tap_raises_keyboard(&self, _click_count: u32) -> bool { true }
+
     /// Called every frame with delta time. Use for animation ticking.
     fn tick(&mut self, _dt: f32) {}
 
@@ -1599,6 +1611,22 @@ impl<A: DeclarativeApp> AppState<A> {
 #[cfg(any(target_os = "ios", target_os = "android"))]
 const MOBILE_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// iOS の裏にいるあいだ、この周回を休むか (休む周回は**時刻を予約しない**)。
+///
+/// winit の iOS の予約は、間隔 0.1µs の繰り返しタイマーの次の時刻を動かす作り。
+/// 予約したままアプリが OS に止められると、戻った瞬間に CoreFoundation が、止まって
+/// いた時間を 0.1µs ずつ足して数え直す。その間メインスレッドは動かない — iPad
+/// (M1) で、止まっていた 10 分につき約 2 秒。mearie は 1.8 時間ぶりに戻したとき、
+/// 画面を出す制限の 10 秒を超えて終了させられた (0x8BADF00D, 2026-12-01)。
+///
+/// 回すのは、裏に回った直後の 1 周 (`parked` が下りている) と、`wake` で起こされた
+/// ときだけ。ほかの理由で起きた周回まで回すと、iPad では周回のすぐ後に毎回起こされる
+/// ので、止められるまで回り続ける。
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+fn nap_in_background(parked: bool, woken: bool) -> bool {
+    parked && !woken
+}
+
 impl<A: DeclarativeApp> ApplicationHandler for AppState<A> {
     /// ホットリロードのパッチが当たったとき、`run_declarative` が張った
     /// `EventLoopProxy` から届く。ループは待機中 `ControlFlow::Wait` で寝ている
@@ -1782,11 +1810,14 @@ impl<A: DeclarativeApp> ApplicationHandler for AppState<A> {
             }
             // 最小化 / 完全に覆われた (#79)。**描くのを止めるだけ**で、溜まった
             // `dirty` は消さない — 見えた瞬間に 1 枚描き直して追いつく。
-            WindowEvent::Focused(focused) => self.app.on_window_focus(focused),
+            WindowEvent::Focused(focused) => self.window_focus_changed(focused),
             WindowEvent::Occluded(occluded) => {
                 if self.occluded != occluded {
                     self.occluded = occluded;
                     self.app.on_visibility_changed(!occluded);
+                    // iOS: 裏に回った直後の 1 周は、寝ていても必ず回す
+                    // (止められる前に、アプリが最後の変化を汲めるように)。
+                    self.parked = false;
                     if !occluded {
                         // 隠れているあいだの変化をまとめてここで出す。
                         self.dirty = true;
@@ -1870,17 +1901,11 @@ impl<A: DeclarativeApp> ApplicationHandler for AppState<A> {
                 if self.bars.release() {
                     self.dirty = true;
                 }
-                // If a drag is active, notify the app it left the window
-                if let Some((data, _source_id)) = self.drag_manager.drag_info() {
-                    // 掴んだ絵を OS のドラッグへ引き継ぐ (アプリがここで OS のドラッグを
-                    // 始めれば、その絵になる)
-                    #[cfg(target_os = "macos")]
-                    crate::macos_drag::set_drag_out_image(self.snapshot_ghost());
-                    self.app.on_drag_out(&data);
-                    #[cfg(target_os = "macos")]
-                    crate::macos_drag::set_drag_out_image(None);
-                    self.drag_manager.cancel();
-                }
+                #[cfg(target_os = "macos")]
+                let button_held = crate::macos_drag::primary_button_held();
+                #[cfg(not(target_os = "macos"))]
+                let button_held = true;
+                self.drag_left_window(button_held);
                 self.app.on_cursor_left();
             }
             WindowEvent::MouseInput {
@@ -2464,7 +2489,14 @@ impl<A: DeclarativeApp> ApplicationHandler for AppState<A> {
         let ticked = crate::ios_frame_clock::running();
         #[cfg(not(target_os = "ios"))]
         let ticked = false;
-        if ticked {
+        // iOS: 裏にいるあいだは時刻を予約しない ([`nap_in_background`])。回すのは
+        // 裏に回った直後の 1 周と、`sabitori::wake` で起こされたときだけ。
+        if cfg!(target_os = "ios") && self.occluded {
+            if nap_in_background(self.parked, crate::wake::pending()) {
+                event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
+                return;
+            }
+        } else if ticked {
             #[cfg(target_os = "ios")]
             if !(crate::ios_frame_clock::take_due() && elapsed + std::time::Duration::from_millis(2) >= target) {
                 event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
@@ -2664,9 +2696,15 @@ impl<A: DeclarativeApp> ApplicationHandler for AppState<A> {
         // Schedule the next wakeup at the 16ms boundary. Without this the
         // loop would either spin (Poll) or sleep forever (Wait).
         //
-        // Android: 裏にいるあいだは描く先が無い。起こされるまで寝る (電池)。
-        #[cfg(target_os = "android")]
+        // 携帯: 裏にいるあいだは描く先が無い。起こされるまで寝る。Android は電池の
+        // ため、iOS は戻ったときに固まらないため ([`nap_in_background`])。
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         if self.occluded {
+            #[cfg(target_os = "ios")]
+            {
+                self.parked = true;
+                crate::ios_frame_clock::run(None);
+            }
             event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
             return;
         }
@@ -4667,7 +4705,9 @@ impl<A: DeclarativeApp> AppState<A> {
                                 if is_cancel {
                                     sv.cancel_fling();
                                 } else {
-                                    sv.end_drag();
+                                    // 最後の動きから離すまで。止めてから離したなら、滑らせない。
+                                    let still = td.last_move_time.map_or(0.0, |t| t.elapsed().as_secs_f32());
+                                    sv.end_drag_after(still);
                                 }
                             }
                         if !long_press_taken && !is_cancel && !td.moved_beyond_slop && td.select.is_none() {
@@ -4697,6 +4737,7 @@ impl<A: DeclarativeApp> AppState<A> {
                             // 出す機会が無かった。タップへの応答なら明示の要求で通る
                             #[cfg(target_os = "android")]
                             if self.app.ime_allowed()
+                                && self.app.tap_raises_keyboard(td.click_count)
                                 && let Some(app) = sabitori_window::android::app()
                                 && self.last_build.as_ref().is_some_and(|b| {
                                     crate::runtime_shared::tap_wants_keyboard(b, sabitori_core::Point::new(sx, sy))
@@ -4934,6 +4975,44 @@ impl<A: DeclarativeApp> AppState<A> {
         self.touch_drag.as_ref().is_some_and(|t| {
             t.select.is_none() && !t.moved_beyond_slop && t.held < crate::touch_select::LONG_PRESS_SECS
         })
+    }
+
+    /// 窓が手前に来た / 手前でなくなった。
+    ///
+    /// 手前でなくなったら、つかみかけ・つかんでいる物を放す。押している間に別のアプリが
+    /// 前に出ると (ダブルクリックでファイルを開いたときなど)、離しはこの窓に戻って
+    /// こない。放さずにおくと、ボタンを押していないのに 5px 動かしただけでつかんだことに
+    /// なり、窓の外へ出た瞬間に [`DeclarativeApp::on_drag_out`] が走る。
+    pub(crate) fn window_focus_changed(&mut self, focused: bool) {
+        if !focused {
+            self.drag_manager.cancel();
+        }
+        self.app.on_window_focus(focused);
+    }
+
+    /// カーソルが窓の外へ出た。つかんでいれば、ボタンを押しているときだけ
+    /// [`DeclarativeApp::on_drag_out`] でアプリへ渡す (OS のドラッグへ引き継げる)。
+    ///
+    /// `button_held` は OS に聞いた今のボタン (macOS は
+    /// [`primary_button_held`](crate::macos_drag::primary_button_held))。離しを
+    /// 取りこぼして残ったつかみを渡すと、アプリが始めた OS のドラッグがその場で
+    /// 落ち、ファイラならファイルがカーソルの下 (デスクトップなど) へ移ってしまう。
+    /// 押していないなら、つかみかけ (まだ 5px 動いていない) も残さない。
+    pub(crate) fn drag_left_window(&mut self, button_held: bool) {
+        if !button_held {
+            self.drag_manager.cancel();
+            return;
+        }
+        if let Some((data, _source_id)) = self.drag_manager.drag_info() {
+            // 掴んだ絵を OS のドラッグへ引き継ぐ (アプリがここで OS のドラッグを
+            // 始めれば、その絵になる)
+            #[cfg(target_os = "macos")]
+            crate::macos_drag::set_drag_out_image(self.snapshot_ghost());
+            self.app.on_drag_out(&data);
+            #[cfg(target_os = "macos")]
+            crate::macos_drag::set_drag_out_image(None);
+            self.drag_manager.cancel();
+        }
     }
 
     /// 主ボタン解放の処理本体。 [`Self::press_primary`] と同じ理由で切り出してある。
@@ -8460,6 +8539,15 @@ mod draw_gate_tests {
         assert!(!g.extras_only(true), "主窓が見えていれば普段の道 (must_draw) で描く");
     }
 
+    /// iOS の裏: 裏に回った直後の 1 周と起こされたときだけ回し、あとは休む。
+    /// (休む周回が時刻を予約しないことは、呼ぶ側の `ControlFlow::Wait`。)
+    #[test]
+    fn a_backgrounded_ios_app_runs_once_then_only_when_woken() {
+        assert!(!nap_in_background(false, false), "裏に回った直後は、寝ていても 1 周回す");
+        assert!(nap_in_background(true, false), "その後は、ほかの理由で起きても休む");
+        assert!(!nap_in_background(true, true), "`wake` で起こされたら回す");
+    }
+
     /// **見えていない窓では、どの理由があっても描かない** (#79)。
     ///
     /// 最小化したまま出力を出し続ける端末アプリが、誰も見ていない絵を
@@ -8862,5 +8950,93 @@ mod frame_stats {
             );
             *s = Stats { last_start: s.last_start, ..Stats::default() };
         });
+    }
+}
+
+/// 離しを取りこぼして残ったつかみを、ボタンを押していないのに窓の外へ持ち出さない。
+///
+/// ファイラでダブルクリックしてファイルを開くと、開いたアプリが前に出て、離しが
+/// 窓に戻ってこないことがある。残ったつかみが 5px 動いただけで生き返り、窓の外へ
+/// 出た瞬間に `on_drag_out` → OS のドラッグがその場で落ち、Finder がファイルを
+/// デスクトップへ移していた。
+#[cfg(test)]
+mod stale_drag_tests {
+    use super::*;
+    use sabitori_core::element::{div, Px};
+
+    #[derive(Default)]
+    struct Filer {
+        outs: Vec<String>,
+        focus: Vec<bool>,
+    }
+
+    impl DeclarativeApp for Filer {
+        fn view(&self, _ctx: &ViewContext) -> Element {
+            sabitori_core::div()
+        }
+        fn on_drag_out(&mut self, data: &str) {
+            self.outs.push(data.to_owned());
+        }
+        fn on_window_focus(&mut self, focused: bool) {
+            self.focus.push(focused);
+        }
+    }
+
+    /// つかめる行の上で押した (離しはまだ)。
+    fn pressed_on_row() -> AppState<Filer> {
+        let mut state = AppState::new(Filer::default());
+        let root = div()
+            .w(Px(400.0))
+            .h(Px(300.0))
+            .child(div().id("row").draggable("sel").w(Px(400.0)).h(Px(40.0)));
+        state.last_build = Some(sabitori_core::build::build_tree(&root, 400.0, 300.0));
+        state.primary_input = PrimaryInput::Mouse;
+        state.pointer_moved_to(20.0, 20.0);
+        state.press_primary();
+        state
+    }
+
+    #[test]
+    fn losing_focus_while_pressed_lets_go_of_the_grab() {
+        let mut state = pressed_on_row();
+        // 開いたアプリが前に出た。離しはこの窓に来ない。
+        state.window_focus_changed(false);
+        state.pointer_moved_to(60.0, 20.0);
+        assert!(!state.drag_manager.is_active(), "押していないのに動かしただけでつかんだ");
+        state.drag_left_window(true);
+        assert!(state.app.outs.is_empty(), "持ち出した");
+        assert_eq!(state.app.focus, [false], "アプリにも知らせる");
+    }
+
+    #[test]
+    fn a_grab_is_not_carried_out_when_the_button_is_up() {
+        let mut state = pressed_on_row();
+        state.pointer_moved_to(60.0, 20.0);
+        assert!(state.drag_manager.is_active(), "5px 動かしてつかんだ");
+        // 離しを取りこぼしたまま窓の外へ。OS は押していないと言う。
+        state.drag_left_window(false);
+        assert!(state.app.outs.is_empty(), "押していないのに持ち出した");
+        assert!(!state.drag_manager.is_active());
+        // 戻ってきて動かしても、つかんでいない。
+        state.pointer_moved_to(100.0, 20.0);
+        assert!(!state.drag_manager.is_active());
+    }
+
+    #[test]
+    fn a_half_grab_is_dropped_when_leaving_with_the_button_up() {
+        let mut state = pressed_on_row();
+        // まだ 5px 動いていない (つかみかけ) まま外へ出た。
+        state.drag_left_window(false);
+        state.pointer_moved_to(60.0, 20.0);
+        assert!(!state.drag_manager.is_active(), "つかみかけが残って生き返った");
+    }
+
+    #[test]
+    fn a_grab_with_the_button_held_is_still_carried_out() {
+        let mut state = pressed_on_row();
+        state.pointer_moved_to(60.0, 20.0);
+        state.drag_left_window(true);
+        assert_eq!(state.app.outs, ["sel"], "引いて外へ出したら渡す (今までどおり)");
+        assert!(!state.drag_manager.is_active(), "OS のドラッグへ渡したら放す");
     }
 }
