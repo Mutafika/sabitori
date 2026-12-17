@@ -504,10 +504,13 @@ pub trait DeclarativeApp: 'static {
     /// gesture ended/cancelled).
     fn on_pinch_end(&mut self) {}
 
-    /// Called when mouse back button is pressed.
+    /// Called when mouse back button is pressed. On Android, also for the
+    /// back key: the back button or gesture, and a mouse's back button, which
+    /// Android sends as that key. Not again while it is held.
     fn on_navigate_back(&mut self) {}
 
-    /// Called when mouse forward button is pressed.
+    /// Called when mouse forward button is pressed. On Android, for the
+    /// forward key, which a mouse's forward button is sent as.
     fn on_navigate_forward(&mut self) {}
 
     /// Called for input events. Return `true` if the event was consumed.
@@ -2094,14 +2097,25 @@ impl<A: DeclarativeApp> ApplicationHandler for AppState<A> {
                     meta: state.super_key(),
                 });
             }
-            // Android の「戻る」(ボタン / ジェスチャ) は鍵として届く。マウスの
-            // 戻るボタンと同じ口に流す。
+            // Android の「戻る」(ボタン / ジェスチャ) と「進む」は鍵として届く。マウスの
+            // 横のボタンも Android が同じ鍵に直して送ってくる。デスクトップのマウスの
+            // 戻る・進むボタンと同じ口に流す。押しっぱなしの繰り返しは見ない (マウスの
+            // ボタンは 1 回押せば 1 回)。
             #[cfg(target_os = "android")]
             WindowEvent::KeyboardInput { event, .. }
-                if event.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack) =>
+                if matches!(
+                    event.logical_key,
+                    winit::keyboard::Key::Named(
+                        winit::keyboard::NamedKey::BrowserBack | winit::keyboard::NamedKey::BrowserForward
+                    )
+                ) =>
             {
-                if event.state == winit::event::ElementState::Pressed {
-                    self.app.on_navigate_back();
+                if event.state == winit::event::ElementState::Pressed && !event.repeat {
+                    if event.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack) {
+                        self.app.on_navigate_back();
+                    } else {
+                        self.app.on_navigate_forward();
+                    }
                     self.dirty = true;
                 }
             }
