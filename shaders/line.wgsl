@@ -9,6 +9,11 @@
 // box of the segment inflated by half_width + an AA halo. The fragment
 // shader evaluates the capsule SDF in logical-pixel space. Modeled on
 // `arc.wgsl`.
+//
+// The AA edge is sized in *device* pixels (like `rect.wgsl` and text), so
+// it stays about 1 physical px wide at any scale factor. It used to be
+// ±0.75 logical px, which at 2.125x blurred each edge over ~3 physical px
+// and left a 2-px stroke with only a 1-px solid core.
 
 struct Globals {
     screen_size: vec2<f32>,
@@ -22,7 +27,8 @@ var<uniform> globals: Globals;
 struct LineInstance {
     // Segment endpoints: p0 = xy, p1 = zw (logical px).
     @location(0) endpoints: vec4<f32>,
-    // half_width (x), aa edge softness (y), unused (z, w) — logical px.
+    // half_width (x, logical px), aa edge softness (y, *physical* px — half
+    // the width of the fade, at least 0.5), unused (z, w).
     @location(1) params: vec4<f32>,
     // Stroke color (linear RGBA, un-premultiplied).
     @location(2) color: vec4<f32>,
@@ -110,7 +116,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Capsule SDF: inside when distance-to-segment <= half_width.
     let d = sd_segment(in.frag_px, in.p0, in.p1) - in.half_width;
-    let aa = max(in.aa, 0.5);
+    // `in.aa` is in physical px; the SDF is in logical px.
+    let aa = max(in.aa, 0.5) / globals.scale_factor;
     let alpha = 1.0 - smoothstep(-aa, aa, d);
 
     // Premultiplied-alpha output: input color is un-premultiplied, so
