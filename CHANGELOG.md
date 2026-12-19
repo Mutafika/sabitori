@@ -15,6 +15,8 @@
 
 ## [Unreleased]
 
+## [0.66.2] - 2026-12-19
+
 ### Fixed
 
 - **線・パスの線・アーク、不透明な塗りの縁が、高い倍率でぼけていた。** 縁のぼかしを論理 px で ±0.75 と
@@ -5605,7 +5607,8 @@ GPU レンダリングの GUI として表現する Rust フレームワーク�
 - cargo-deny（AGPL/GPL 系を排除）/ cargo-about / NOTICE / 第三者ライセンス html
 - README / ROADMAP（英語版 + 日本語版 + 言語切替リンク）
 
-[Unreleased]: https://github.com/Mutafika/sabitori/compare/v0.66.1...HEAD
+[Unreleased]: https://github.com/Mutafika/sabitori/compare/v0.66.2...HEAD
+[0.66.2]: https://github.com/Mutafika/sabitori/compare/v0.66.1...v0.66.2
 [0.66.1]: https://github.com/Mutafika/sabitori/compare/v0.66.0...v0.66.1
 [0.66.0]: https://github.com/Mutafika/sabitori/compare/v0.65.1...v0.66.0
 [0.65.1]: https://github.com/Mutafika/sabitori/compare/v0.65.0...v0.65.1
