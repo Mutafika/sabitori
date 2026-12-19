@@ -151,7 +151,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             discard;
         }
     }
-    let aa = 0.75;
+    // Fade over ~1 physical px at any scale factor (same as `line.wgsl` and
+    // `rect.wgsl`). `p` is in logical px, so divide by the scale.
+    let aa = 0.5 / globals.scale_factor;
     let p = in.local_pos;
     let value = clamp(in.value, 0.0, 1.0);
     let fill_sweep = in.sweep * value;

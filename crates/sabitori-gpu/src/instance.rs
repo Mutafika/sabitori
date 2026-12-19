@@ -117,7 +117,9 @@ impl RingInstance {
 pub struct LineInstance {
     /// Segment endpoints: x0, y0, x1, y1 (logical px).
     pub endpoints: [f32; 4],   // offset 0,  size 16
-    /// half_width (px), aa edge softness (px), unused, unused.
+    /// half_width (logical px), aa edge softness (**physical** px: half the
+    /// width of the fade, at least 0.5 — 0.5 is a 1-device-px edge like text
+    /// and rects), unused, unused.
     pub params: [f32; 4],      // offset 16, size 16
     /// Stroke color (linear RGBA, un-premultiplied).
     pub color: [f32; 4],       // offset 32, size 16

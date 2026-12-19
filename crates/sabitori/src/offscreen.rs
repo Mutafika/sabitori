@@ -1718,4 +1718,78 @@ mod tests {
         assert_eq!(gs[0].backdrop, red.to_array(), "セルの地は上書きしない");
         assert_eq!(gs[1].backdrop, Color::BLACK.to_array());
     }
+
+    /// **線・パス・アークの縁のぼかしは、倍率によらず約 1 物理 px。** 箱の縁
+    /// (`rect.wgsl`) や文字と同じ。
+    ///
+    /// 以前は縁のぼかしを論理 px で ±0.75 と決めていたので、倍率 2.125 (Galaxy Tab S8)
+    /// では縁ごとに約 3 物理 px ぼけていた。太さ 2 の線 (約 4 物理 px) は、色が出きる
+    /// 芯が真ん中の 1px しかなく (縦に切ると 245, 188, 87, 0, 49, 165, 234)、帯の
+    /// アイコンが文字より眠く見えた。不透明な塗りも、縁に重ねる細い線 (`bridge.rs` の
+    /// PathFill) で同じようにぼけていた。
+    #[test]
+    fn stroke_edges_are_about_one_device_pixel_at_any_scale() {
+        gpu_or_skip!();
+        use sabitori_core::element::{arc, polyline};
+        let black = Color::from_hex("#000000");
+        let scale = 2.125;
+        let sheet = Sheet::px(48.0, 48.0).dpi(96.0 * scale);
+        // 白地に黒なので、赤の値で濃さが分かる。
+        let red = |out: &Rendered, pts: Vec<(u32, u32)>| -> Vec<u8> {
+            pts.into_iter().map(|(x, y)| out.pixel(x, y).unwrap()[0]).collect()
+        };
+        let soft = |v: &[u8]| v.iter().filter(|&&v| (6..=249).contains(&v)).count();
+        let solid = |v: &[u8]| v.iter().filter(|&&v| v <= 5).count();
+        let mid = (24.0 * scale) as u32;
+        let down = |out: &Rendered| red(out, (0..out.height).map(|y| (mid, y)).collect());
+        let across = |out: &Rendered| red(out, (0..out.width).map(|x| (x, mid)).collect());
+        let on_white = |e: Element| div().w(Px(48.0)).h(Px(48.0)).bg(Color::WHITE).child(e.w(Px(48.0)).h(Px(48.0)));
+
+        // 横の線を縦に切る。縁は上下 2 か所で、1 か所 2 画素まで。芯は 2 画素以上。
+        let out = render(
+            &on_white(polyline().points(vec![(4.0, 24.3), (44.0, 24.3)]).stroke_width(2.0).stroke_color(black)),
+            sheet,
+        )
+        .expect("描けなかった");
+        let v = down(&out);
+        assert!(soft(&v) <= 4 && solid(&v) >= 2, "polyline の縁がぼけている (倍率 {scale}): {v:?}");
+
+        // パスの線 (アイコンの描き方: 24 の箱に太さ 1 = 画面で 2)。
+        let out = render(
+            &on_white(path().view_box(0.0, 0.0, 24.0, 24.0).svg_path("M 2 12.15 L 22 12.15").stroke(black, 1.0)),
+            sheet,
+        )
+        .expect("描けなかった");
+        let v = down(&out);
+        assert!(soft(&v) <= 4 && solid(&v) >= 2, "path の線の縁がぼけている (倍率 {scale}): {v:?}");
+
+        // 不透明な塗りの縁を横に切る。左右 2 か所で、1 か所 1 画素まで。
+        let out = render(&on_white(path().svg_path("M 8.3 8 L 40.3 8 L 40.3 40 L 8.3 40 Z").fill(black)), sheet)
+            .expect("描けなかった");
+        let v = across(&out);
+        assert!(soft(&v) <= 2, "塗りの縁がぼけている (倍率 {scale}): {v:?}");
+        // 締めても、斜めの縁は階段にならない (`a_path_fill_has_smooth_edges` の倍率 2.125 版)。
+        let out = render(&on_white(path().svg_path("M 0 0 L 48 17.76 L 0 48 Z").fill(black)), sheet)
+            .expect("描けなかった");
+        let cols = 5..out.width - 5;
+        let total = cols.len();
+        let smooth = cols
+            .filter(|&x| {
+                let y = (x as f32 * 0.37).round() as u32;
+                (y.saturating_sub(2)..y + 3).any(|yy| (6..=249).contains(&out.pixel(x, yy).unwrap()[0]))
+            })
+            .count();
+        assert!(smooth * 10 >= total * 6, "斜めの塗りの縁がぎざぎざ (中間の画素がある列 {smooth}/{total})");
+
+        // アーク (進み具合の輪) を横に切る。外と内の縁が左右で 4 か所、1 か所 2 画素まで。
+        let out = render(
+            &on_white(
+                arc().arc_thickness(6.0).arc_sweep(0.0, std::f32::consts::TAU).arc_value(1.0).arc_colors(black, black),
+            ),
+            sheet,
+        )
+        .expect("描けなかった");
+        let v = across(&out);
+        assert!(soft(&v) <= 8, "アークの縁がぼけている (倍率 {scale}): {v:?}");
+    }
 }

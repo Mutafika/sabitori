@@ -242,7 +242,10 @@ pub fn polyline_to_instances(d: &PolylineDraw) -> Vec<LineInstance> {
         .windows(2)
         .map(|w| LineInstance {
             endpoints: [w[0].x, w[0].y, w[1].x, w[1].y],
-            params: [half, 0.75, 0.0, 0.0],
+            // 縁のぼかしは物理 px で ±0.5 (= 約 1 物理 px)。文字・箱の縁と同じ。
+            // 以前の論理 px で ±0.75 は、倍率 2.125 で縁ごとに約 3 物理 px ぼけ、
+            // 太さ 2 の線は色が出る芯が 1px ほどしかなかった。
+            params: [half, 0.5, 0.0, 0.0],
             color,
             clip_rect: [0.0; 4],
         })
@@ -1539,11 +1542,17 @@ impl OrderedFrame {
                             if ring.first() != ring.last() {
                                 ring.push(ring[0]);
                             }
-                            // 太さはほぼ 0 で、線の縁のぼかし (±0.75px) だけで縁の内外を
-                            // なだらかにつなぐ。
+                            // 太さはほぼ 0 で、線の縁のぼかしだけで縁の内外をなだらかにつなぐ。
+                            //
+                            // ぼかしは線より広い ±0.75 物理 px。三角形は中心が内側の画素を全部塗る
+                            // ので、中間の色は外側にしか出せない。線と同じ ±0.5 では外側の 1 画素目が
+                            // ほとんど塗られず、等倍の斜めの縁が階段に戻る
+                            // (`a_path_fill_has_smooth_edges`)。等倍では前と同じ値、高い倍率では
+                            // 前より狭い (前は論理 px で ±0.75 だった)。
                             let mut edge = polyline_to_instances(&PolylineDraw { points: ring, width: 0.2, color: d.color });
                             for e in edge.iter_mut() {
                                 e.clip_rect = clip_arr;
+                                e.params[1] = 0.75;
                             }
                             self.lines.extend(edge);
                         }
