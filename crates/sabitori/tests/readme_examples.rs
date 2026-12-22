@@ -322,7 +322,7 @@ h.click("save");            // now the handler sees the typed value
 h.scroll("file-list", 400.0);
 h.settle();                 // let springs finish (needed for scroll_intents)
 assert_eq!(h.app().saved.as_deref(), Some("hello"));
-assert!(h.mistakes().is_empty());  // duplicate ids, `click` on the wrong type
+assert!(h.mistakes().is_empty());  // duplicate or missing ids, `click` on the wrong type
     }
 }
 

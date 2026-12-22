@@ -141,6 +141,9 @@ pub struct ScrollMeasure {
     pub rect: Rect,
     /// `.scrollbar_grab(幅)` の幅。`None` なら印だけ（掴めない）。
     pub grab: Option<f32>,
+    /// この面と、その中の要素の番号 ([`HitRegion::element_index`])。帯の上にある物が
+    /// 面の中身か、手前に重なった別の物かを見分けるのに使う。
+    pub elements: std::ops::Range<usize>,
 }
 
 /// **親の箱からはみ出した子** ([#95](https://github.com/Mutafika/sabitori/issues/95))。
@@ -266,16 +269,15 @@ impl BuildResult {
         out
     }
 
-    /// 掴める帯のうち、点が乗っている物の id。**何も確保しない。**
+    /// 掴める帯のうち、点が乗っている物の id。手前の層の別の物に覆われた帯は選ばない。
+    /// **何も確保しない。**
     ///
-    /// [`Self::scroll_bars`] で Vec を組んで `find` しても同じ答えになるが、
-    /// これは**指が動くたびに**呼ばれる。1 移動につき面の数だけ `String` を
-    /// 作ることになるので、乗ったかどうかだけ知りたい側はこちらを使う
+    /// これは**指が動くたびに**呼ばれる。[`Self::scroll_bars`] で Vec を組むと、1 移動に
+    /// つき面の数だけ `String` を作ることになる
     /// ([#80](https://github.com/Mutafika/sabitori/issues/80) で毎フレームの
     /// 確保を落としたのと同じ話)。
     ///
-    /// 重なった時にどれを選ぶかは [`Self::scroll_bars`] と同じ（id の小さい方)
-    /// ── 押しと hover で別の帯を選ぶと、光っていない帯を掴むことになる。
+    /// 押しと hover のどちらもこれで選ぶ ── 別々に選ぶと、光っていない帯を掴むことになる。
     pub fn scroll_bar_id_at(&self, x: f32, y: f32) -> Option<&str> {
         let mut best: Option<&str> = None;
         for (id, m) in &self.scroll_measures {
@@ -286,11 +288,22 @@ impl BuildResult {
             if !crate::scrollbar::lane_has(m.rect, lane, x, y) {
                 continue;
             }
-            if best.is_none_or(|b| id.as_str() < b) {
+            if best.is_none_or(|b| id.as_str() < b) && !self.covered(m, Point::new(x, y)) {
                 best = Some(id.as_str());
             }
         }
         best
+    }
+
+    /// `pt` で、`m` の面より前に手前の層 (`.overlay()` / `overlay_view`) の別の物があるか。
+    ///
+    /// menu が開いている間の押しは menu を閉じる物で、下の帯を掴む物ではない。面そのものが
+    /// 手前の層にあるとき (`modal` の中身など) は、さらにその上に出ている物だけを数える。
+    fn covered(&self, m: &ScrollMeasure, pt: Point) -> bool {
+        self.hit_regions
+            .iter()
+            .take_while(|r| r.element_index != m.elements.start)
+            .any(|r| r.overlay && r.rect.contains(pt) && !m.elements.contains(&r.element_index))
     }
 
     /// Topmost **interactive** hit region under `(x, y)`, if any. Regions are
@@ -2220,6 +2233,9 @@ fn emit_commands_inner(
         // DISABLE clipping for everything inside, leaking the children over
         // the whole screen.
         if clip_rect.size.width <= 0.0 || clip_rect.size.height <= 0.0 {
+            for child in &element.children {
+                count_elements(child, element_counter);
+            }
             // Still record the scroll measure (content extent from the taffy
             // layouts) so managed scroll state doesn't go stale.
             if style.overflow == Overflow::Scroll
@@ -2248,11 +2264,9 @@ fn emit_commands_inner(
                         // ここは矩形そのものが潰れている）。
                         rect: clip_rect,
                         grab: None,
+                        elements: index..*element_counter,
                     });
                 }
-            for child in &element.children {
-                count_elements(child, element_counter);
-            }
             if grouped {
                 target_list.commands.push(RenderCommand::PopGroup);
             }
@@ -2375,6 +2389,7 @@ fn emit_commands_inner(
                 viewport_height: layout.size.height,
                 rect,
                 grab: element.style.scrollbar_grab,
+                elements: index..*element_counter,
             });
         }
 

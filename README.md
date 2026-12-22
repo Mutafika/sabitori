@@ -58,7 +58,7 @@ fn main() {
 }
 ```
 
-Anything you want to interact with needs an id — that is what click, hover, focus, and scroll are keyed on. Keep ids unique: when two elements share one, pressing either runs the second one's handler.
+Anything you want to interact with needs an id — that is what click, hover, focus, and scroll are keyed on. Keep ids unique: when two elements share one, pressing either runs the second one's handler. A debug build logs both mistakes, a missing id and a shared one.
 
 **Write what a click does next to the element that gets clicked:**
 
@@ -186,7 +186,7 @@ h.click("save");            // now the handler sees the typed value
 h.scroll("file-list", 400.0);
 h.settle();                 // let springs finish (needed for scroll_intents)
 assert_eq!(h.app().saved.as_deref(), Some("hello"));
-assert!(h.mistakes().is_empty());  // duplicate ids, `click` on the wrong type
+assert!(h.mistakes().is_empty());  // duplicate or missing ids, `click` on the wrong type
 ```
 
 `mistakes()` collects what compiles and then quietly does nothing. It needs no clicking: an element counts as soon as `frame()` puts it on screen. Running the app in a debug build logs the same lines.

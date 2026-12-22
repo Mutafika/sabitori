@@ -59,12 +59,13 @@ fn apply_window_icon(window: &winit::window::Window, png: &[u8]) {
 /// addition to the primary `view()` window. Extras get their own GPU
 /// surface and their own `view_for(key, ctx)` build pass.
 ///
-/// 別窓の中でも、ポインタは主窓と同じ判断で効く: ホバー (`ctx.hovered` と
-/// `.hover()` / `.active()` の見た目、`.cursor()`)、管理スクロール (`.scroll(id)` を
-/// ホイールで動かす、`.scrollbar_grab()` の帯を掴む)。キーは主窓と同じ道に来る。
+/// 別窓の中でも、ポインタは主窓と同じ判断で効く: クリック (`.click(ctx, id, ..)`)、
+/// ホバー (`ctx.hovered` と `.hover()` / `.active()` の見た目、`.cursor()`)、管理スクロール
+/// (`.scroll(id)` をホイールで動かす、`.scrollbar_grab()` の帯を掴む)。キーは主窓と同じ道に来る。
 /// 押した所・カーソルの下で受けなかったホイール・トラックパッドのピンチ・窓の大きさの変化は
 /// [`ExtraInput`] でアプリへ。
-/// まだ無いもの: hover の ばね (`transition`)、tooltip、ドラッグ、テキスト選択。
+/// まだ無いもの: tooltip、ドラッグ、テキスト選択、文字を打つ欄 (`text_input` /
+/// `text_area` / `shortcut_field`。焦点は主窓が持つので、主窓に置くこと)。
 #[derive(Clone, Debug)]
 pub struct ExtraWindow {
     /// Stable identifier passed back to `view_for` / `set_extra_window` /
@@ -117,6 +118,7 @@ pub enum ExtraInput {
     /// `InputEvent::Wheel` と同じ材料)。
     Wheel { dx: f32, dy: f32, x: f32, y: f32, modifiers: Modifiers },
     /// 主ボタンを押した。`id` はその位置にある一番手前の `.id()` (無ければ `None`)。
+    /// `.click(ctx, id, ..)` を付けた要素なら、その処理が先に鳴る。
     Click { id: Option<String>, x: f32, y: f32 },
     /// トラックパッドのピンチを始めた。`x` / `y` はカーソルの位置 (主窓の
     /// [`DeclarativeApp::on_pinch_start`] と同じく、トラックパッドは中心を持たないので)。
@@ -1050,10 +1052,10 @@ pub trait DeclarativeApp: 'static {
     /// window for `view_for` / `set_extra_window` / `macos_configure_extra_window`
     /// routing. Default: empty (single-window app, fully backward compatible).
     ///
-    /// Each extra gets its own GPU surface and view build. Hover and managed
-    /// scroll work inside it the same way as in the primary (see
-    /// [`ExtraWindow`]); clicks and unconsumed wheel reach the app through
-    /// [`DeclarativeApp::on_extra_input`]. Click-through overlays
+    /// Each extra gets its own GPU surface and view build. `.click(..)`, hover
+    /// and managed scroll work inside it the same way as in the primary (see
+    /// [`ExtraWindow`]); every click and unconsumed wheel also reaches the app
+    /// through [`DeclarativeApp::on_extra_input`]. Click-through overlays
     /// (`setIgnoresMouseEvents:YES`), HUDs and per-display panels simply
     /// never receive pointer events.
     fn extra_windows(&self) -> Vec<ExtraWindow> { Vec::new() }
@@ -3528,30 +3530,32 @@ impl<A: DeclarativeApp> AppState<A> {
         // `view` 以下で差し替わったコードは次のフレームから効き、`self` に載っている
         // 状態はそのまま残る。
         let mut root = crate::hot_reload::call(|| self.app.view(&ctx));
+        // 地とは別に組んで上に重ねる木。見た目を当てる手順は、いっしょに出る木をまとめて
+        // 見るので、組む前に揃える。
+        let mut app_overlay = crate::hot_reload::call(|| self.app.overlay_view(&ctx));
+        // 窓の中に描く確かめのダイアログ ([`crate::dialog::ask`])。アプリの重ね物より上に
+        // 重ねる。ばねとボタンを登録するので、引き取り (下) より前に組む。
+        let ask_style = self.app.ask_dialog_style(&ctx);
+        let mut ask_element = sabitori_widgets::ask_dialog(&ctx, ASK_DIALOG_ID, &self.ask_dialog, &ask_style);
+        let mut trees: Vec<&mut Element> =
+            [Some(&mut root), app_overlay.as_mut(), ask_element.as_mut()].into_iter().flatten().collect();
         // 幅の区分ごとの上書き (`.at(..)`) を先に畳む。以下はすべて畳んだ後の木を見る (#97)。
-        sabitori_core::element::apply_size_rules(&mut root, w);
+        for tree in &mut trees {
+            sabitori_core::element::apply_size_rules(tree, w);
+        }
+        // ドラッグの絵 (下) は見ない — つかんだ行をそのまま描き直すので、id が重なるのが普通。
+        self.mistakes.note(&ctx.checks, &trees.iter().map(|tree| &**tree).collect::<Vec<_>>());
+        crate::runtime_shared::LiveState {
+            theme: &ctx.theme,
+            hovered: &self.hovered_id,
+            pressed: &self.pressed_id,
+            style: &mut self.style_animator,
+            presence: &mut self.presence_animator,
+            scroll_states: &mut self.scroll_states,
+            bars: &self.bars,
+        }
+        .apply(&mut trees);
 
-        // Apply presence (mount/unmount) animations
-        self.presence_animator.update_presence(&root);
-        self.presence_animator.apply(&mut root);
-
-        // `theme_tint` の hover / active にテーマの塗りを、色を書いていない文字に
-        // テーマの色を入れる。animator と畳み込みがどちらも読むので、その前。
-        sabitori_core::element::resolve_theme_tints(&mut root, &ctx.theme);
-        sabitori_core::element::resolve_text_colors(&mut root, &ctx.theme);
-
-        // Apply hover/active styles and spring transitions:
-        // 1. Elements WITH transitions → use StyleAnimator (smooth spring)
-        // 2. それ以外、および animator が扱わないフィールド → 即時に畳む
-        self.style_animator.update(&root, &self.hovered_id, &self.pressed_id);
-        self.style_animator.apply(&mut root);
-        sabitori_core::element::apply_state_styles(&mut root, &self.hovered_id, &self.pressed_id);
-
-        // Patch scroll offsets from managed state + register new scroll containers
-        crate::scroll_sync::patch_scroll_offsets(&mut root, &mut self.scroll_states);
-        // 指が乗っている／掴んでいる帯の色。状態はランタイムが持ち、色は
-        // 要素が持っているので、**組む前に**当てる。
-        crate::scroll_sync::paint_bar_state(&mut root, self.bars.held(), self.bars.hover());
         // Off-screen positions the app asked for (scroll-to-element). Empty set =
         // the probing branch is skipped entirely, so apps that never ask pay nothing.
         let probes: std::collections::HashSet<String> = self.app.build_probes().into_iter().collect();
@@ -3585,23 +3589,6 @@ impl<A: DeclarativeApp> AppState<A> {
                     }
         }
 
-        // Build overlay tree separately (if any)
-        // Merge tooltip and drag ghost into the overlay if active
-        let app_overlay = crate::hot_reload::call(|| self.app.overlay_view(&ctx)).map(|mut el| {
-            sabitori_core::element::apply_size_rules(&mut el, w);
-            el
-        });
-
-        // 窓の中に描く確かめのダイアログ ([`crate::dialog::ask`])。アプリの重ね物より
-        // 上に重ねる。ばねとボタンを登録するので、引き取り (下) より前に組む。
-        let ask_style = self.app.ask_dialog_style(&ctx);
-        let ask_element = sabitori_widgets::ask_dialog(&ctx, ASK_DIALOG_ID, &self.ask_dialog, &ask_style);
-
-        // ドラッグの絵 (下) は見ない — つかんだ行をそのまま描き直すので、id が重なるのが普通。
-        let shown: Vec<&Element> =
-            [Some(&root), app_overlay.as_ref(), ask_element.as_ref()].into_iter().flatten().collect();
-        self.mistakes.note(&ctx.checks, &shown);
-
         // `view()` / `overlay_view()` の中でウィジェットが登録したものを引き取る。
         // 以後の入力配信・tick・フォーカス反映はランタイムが持つので、 アプリ側に
         // 書くことは何も無い (`sabitori_core::Managed` の doc を参照)。
@@ -3617,7 +3604,12 @@ impl<A: DeclarativeApp> AppState<A> {
             )
         });
         let drag_ghost_element = if self.drag_manager.is_active() {
-            self.app.drag_ghost(&ctx)
+            self.app.drag_ghost(&ctx).map(|mut ghost| {
+                // つかんだ行の写しで id も同じなので、hover / active の見た目は当てない。
+                sabitori_core::element::resolve_text_colors(&mut ghost, &ctx.theme);
+                crate::scroll_sync::patch_scroll_offsets(&mut ghost, &mut self.scroll_states);
+                ghost
+            })
         } else {
             None
         };
@@ -3655,15 +3647,7 @@ impl<A: DeclarativeApp> AppState<A> {
                 .h(sabitori_core::Dimension::Px(h))
                 .children(overlay_parts))
         };
-        let overlay_build = overlay_element.map(|mut el| {
-            sabitori_core::element::resolve_text_colors(&mut el, &ctx.theme);
-            // Overlay trees also participate in managed scroll: register their
-            // `.scroll(id)` containers so wheel/touch routing (which consults
-            // the merged build with overlay hits prepended) can scroll modal
-            // lists AND let a full-screen scrim absorb scroll (background lock).
-            // Without this, overlay scroll containers are never in scroll_states,
-            // so route_wheel falls through to the base tree behind the modal.
-            crate::scroll_sync::patch_scroll_offsets(&mut el, &mut self.scroll_states);
+        let overlay_build = overlay_element.map(|el| {
             let built = build_tree_measured(&el, w, h, measurer);
             crate::scroll_sync::apply_scroll_measures(&built, &mut self.scroll_states);
             built
@@ -3928,13 +3912,7 @@ impl<A: DeclarativeApp> AppState<A> {
     /// `Element::click(ctx, id, f)` で登録されたもの。 id とハンドラが同じ
     /// 呼び出しで書かれているので、 **文字列の食い違いが起こらない**。
     pub(crate) fn run_action(&mut self, id: &str) -> bool {
-        // `self.app` を可変で貸すあいだ `self.actions` を借りたままにできないので、
-        // Rc を 1 つ複製して外に出す。
-        let action = self
-            .actions
-            .iter()
-            .find(|(aid, _)| aid == id)
-            .map(|(_, a)| a.clone());
+        let action = crate::runtime_shared::action_for(&self.actions, id);
         match action {
             Some(action) => {
                 action(&mut self.app as &mut dyn std::any::Any);
@@ -6212,6 +6190,10 @@ impl<A: DeclarativeApp> AppState<A> {
                 }
                 // 離すまで `.active()` の見た目にする。
                 extra.pointer.pressed = hit.clone();
+                // `.click` の処理が先、`ExtraInput::Click` は後 (主窓の `on_click(id)` と同じ順)。
+                if let Some(action) = hit.as_deref().and_then(|id| extra.pointer.action_for(id)) {
+                    action(&mut self.app as &mut dyn std::any::Any);
+                }
                 self.app.on_extra_input(&key, ExtraInput::Click { id: hit, x, y });
                 self.dirty = true;
                 self.request_redraw_all();
@@ -6303,7 +6285,7 @@ impl<A: DeclarativeApp> AppState<A> {
                 drag: None,
                 textures: Default::default(),
                 theme: self.app.theme(),
-                presence: std::collections::HashMap::new(),
+                presence: extra.pointer.presence(),
                 images: Some(self.image_ctx.clone()),
                 scale_factor: scale,
                 mono_advance,
@@ -6318,8 +6300,7 @@ impl<A: DeclarativeApp> AppState<A> {
             // 区分はその窓の幅で決める (#97)。
             sabitori_core::element::apply_size_rules(&mut root, w);
             self.mistakes.note(&ctx.checks, &[&root]);
-            // hover / active の見た目、管理スクロールの位置、帯の色 (主窓と同じ並び)。
-            extra.pointer.before_build(&mut root, &ctx.theme);
+            extra.pointer.before_build(&mut root, &ctx);
             let built = build_tree_measured(&root, w, h, &measurer);
             let relayout = extra.pointer.after_build(&built, &seen);
             (root, built, relayout)

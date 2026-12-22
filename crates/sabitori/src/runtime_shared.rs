@@ -15,12 +15,58 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use sabitori_core::build::BuildResult;
-use sabitori_core::{Cursor, Point};
+use sabitori_core::{element, Action, AppTheme, Cursor, Element, Point};
 use sabitori_input::InputEvent;
-use sabitori_widgets::ScrollView;
+use sabitori_widgets::{PresenceAnimator, ScrollView, StyleAnimator};
 use winit::window::Window;
 
 use crate::declarative::{DeclarativeApp, UiCapture};
+
+/// 組む前の木に当てる、ランタイム側の状態。
+pub(crate) struct LiveState<'a> {
+    pub theme: &'a AppTheme,
+    pub hovered: &'a Option<String>,
+    pub pressed: &'a Option<String>,
+    pub style: &'a mut StyleAnimator,
+    pub presence: &'a mut PresenceAnimator,
+    pub scroll_states: &'a mut HashMap<String, ScrollView>,
+    pub bars: &'a Bars,
+}
+
+impl LiveState<'_> {
+    /// いっしょに画面に出る木 (主窓なら地と重ね物、別窓なら 1 本) を、組む直前の姿にする。
+    ///
+    /// **画面に出る木は全部ここを通すこと。** 木ごとに手順を並べていた頃は、重ね物では
+    /// hover / active / 無効の見た目が、別窓では `transition` を持つ要素 (`button()` も
+    /// そう) の色が抜けていた。画面は描けるので、触ってみるまで気づかない。
+    pub(crate) fn apply(self, trees: &mut [&mut Element]) {
+        let LiveState { theme, hovered, pressed, style, presence, scroll_states, bars } = self;
+        presence.update_presence_in(trees.iter().map(|tree| &**tree));
+        for tree in trees.iter_mut() {
+            presence.apply(tree);
+            // テーマの塗りと字の色は、下の 2 つがどちらも読むので先に入れる。
+            element::resolve_theme_tints(tree, theme);
+            element::resolve_text_colors(tree, theme);
+        }
+        // `transitions` を持つ要素の色と濃さはばねで、残りはその場で畳む。
+        style.update_in(trees.iter().map(|tree| &**tree), hovered, pressed);
+        for tree in trees.iter_mut() {
+            style.apply(tree);
+            element::apply_state_styles(tree, hovered, pressed);
+            // 重ね物の `.scroll(id)` もここで登録される。抜けると、モーダルの中の一覧が
+            // 回らず、ホイールが後ろの画面へ抜ける。
+            crate::scroll_sync::patch_scroll_offsets(tree, scroll_states);
+            // 帯の状態はランタイムが、色は要素が持っているので、組む前に当てる。
+            crate::scroll_sync::paint_bar_state(tree, bars.held(), bars.hover());
+        }
+    }
+}
+
+/// `id` に結びついたクリック処理 ([`Element::click`])。呼ぶ側はアプリを可変で貸すので、
+/// 複製して返す。
+pub(crate) fn action_for(actions: &[(String, Action)], id: &str) -> Option<Action> {
+    actions.iter().find(|(bound, _)| bound == id).map(|(_, action)| action.clone())
+}
 
 /// ポインタ直下のホバー解決結果。
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -348,6 +394,12 @@ pub(crate) fn absorb_overlay(build: &mut BuildResult, overlay: Option<BuildResul
         hit.overlay = true;
     }
     build.hit_regions.splice(0..0, hits);
+    // 帯を掴むのも光らせるのも、この控えから探す。
+    build.scroll_measures.extend(ext.scroll_measures.into_iter().map(|(id, mut m)| {
+        m.elements.start += OVERLAY_INDEX_BASE;
+        m.elements.end += OVERLAY_INDEX_BASE;
+        (id, m)
+    }));
     build.overflows.extend(ext.overflows);
     // 上掛けは上に描くので、ぼかしも後ろ (= 手前) に積む。
     build.backdrops.extend(ext.backdrops);
@@ -717,8 +769,8 @@ impl Bars {
 
     /// 押し。掴んだら `true`（押しはそこで終わり、下へ渡さない）。
     ///
-    /// **overlay が手前にあれば譲る** ── menu が開いている間は幕が下りていて、
-    /// 押しは menu を閉じる物であって帯を掴む物ではない。
+    /// **光っている帯を掴む** ── 選ぶのは [`BuildResult::scroll_bar_id_at`] で、指が
+    /// 乗ったときと同じ。手前に menu などが開いていればそちらに譲る。
     pub(crate) fn press(
         &mut self,
         build: Option<&BuildResult>,
@@ -727,21 +779,8 @@ impl Bars {
         y: f32,
     ) -> bool {
         let Some(build) = build else { return false };
-        let pt = sabitori_core::Point::new(x, y);
-        // 手前に幕があるなら譲る。**`overlay` の旗で見る** — 以前は
-        // `element_index >= OVERLAY_INDEX_BASE` で代用していたが、あの帯が付くのは
-        // `overlay_view` (外付け) だけで、`.overlay()` (内側) は普通の連番のまま
-        // 素通りしていた。組み込みの menu / modal / dropdown / context menu /
-        // toast は**全部内側**なので、代用ではどれ 1 つ止まらず、menu を開いた
-        // まま帯を掴めた (幕の下で面が動く)。
-        let under_overlay = build
-            .hit_regions
-            .iter()
-            .any(|r| r.overlay && r.rect.contains(pt));
-        if under_overlay {
-            return false;
-        }
-        let Some(bar) = build.scroll_bars().into_iter().find(|b| b.lane_has(x, y)) else {
+        let Some(id) = build.scroll_bar_id_at(x, y) else { return false };
+        let Some(bar) = build.scroll_bars().into_iter().find(|b| b.id == id) else {
             return false;
         };
         let scroll = states.get(&bar.id).map(|sv| sv.scroll_y.value()).unwrap_or(0.0);

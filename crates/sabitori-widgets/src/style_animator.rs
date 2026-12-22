@@ -17,6 +17,8 @@ struct AnimatedStyle {
     opacity: Animated<f32>,
     border_width: Animated<f32>,
     font_size: Animated<f32>,
+    /// この 1 枚に居たか ([`StyleAnimator::update_in`] が見る)。
+    present: bool,
 }
 
 /// 色のばね。**前乗算した成分**で動かす (`Color::lerp` と同じ理由)。
@@ -110,6 +112,26 @@ impl StyleAnimator {
         self.update_recursive(element, hovered_id, pressed_id);
     }
 
+    /// Same as [`Self::update`] for a frame made of several trees (the page and its
+    /// overlay), and forgets elements that are in none of them.
+    ///
+    /// Forgetting matters for whatever closes on a click: the button is hovered and
+    /// pressed at that moment, and would otherwise reopen in that color and fade back.
+    pub fn update_in<'e>(
+        &mut self,
+        trees: impl IntoIterator<Item = &'e Element>,
+        hovered_id: &Option<String>,
+        pressed_id: &Option<String>,
+    ) {
+        for state in self.states.values_mut() {
+            state.present = false;
+        }
+        for tree in trees {
+            self.update_recursive(tree, hovered_id, pressed_id);
+        }
+        self.states.retain(|_, state| state.present);
+    }
+
     fn update_recursive(
         &mut self,
         element: &Element,
@@ -130,8 +152,10 @@ impl StyleAnimator {
                         opacity: Animated::new(element.style.opacity).with_spring(spring),
                         border_width: Animated::new(element.style.border_width).with_spring(spring),
                         font_size: Animated::new(element.style.font_size).with_spring(spring),
+                        present: true,
                     }
                 });
+                entry.present = true;
 
                 // 押下 → hover → 素、の順に効く方を選ぶ。押下中でも active_style が
                 // 無ければ hover へ落ちるので、hover だけ書いた要素の挙動は不変。

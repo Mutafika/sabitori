@@ -86,6 +86,64 @@ fn an_overlay_sharing_an_id_with_the_page_is_reported() {
     assert!(mistake.contains("重ね物 > div[0] > #close[0]"), "どちらの木か: {mistake}");
 }
 
+/// 指が乗ったことも、焦点が入ったことも、ランタイムは id で覚える。
+#[test]
+fn what_needs_an_id_is_reported_when_there_is_none() {
+    struct One {
+        make: fn() -> Element,
+        named: bool,
+    }
+    impl DeclarativeApp for One {
+        fn view(&self, _ctx: &ViewContext) -> Element {
+            let el = (self.make)();
+            div().child(if self.named { el.id("it") } else { el })
+        }
+    }
+    let mistakes = |make, named| {
+        let mut h = Harness::new(One { make, named }, 800.0, 600.0);
+        h.frame();
+        h.frame(); // 毎フレームは言わない
+        h.mistakes().to_vec()
+    };
+
+    let check = |name: &str, make: fn() -> Element| {
+        let [mistake] = &mistakes(make, false)[..] else { panic!("{name}: 1 件だけのはず") };
+        assert!(mistake.contains(name) && mistake.contains("div[0] > "), "何がどこで: {mistake}");
+        assert!(mistakes(make, true).is_empty(), "{name}: id があれば言わない");
+    };
+    check(".hover", || box_().hover(|s| s.scale(1.1)));
+    check(".active", || box_().active(|s| s.scale(0.9)));
+    check(".focusable", || box_().focusable());
+    check(".droppable", || box_().droppable());
+    check(".animate_presence", || box_().animate_presence());
+    check(".window_action", || box_().window_action(WindowAction::Close));
+    check("button", || button("保存"));
+}
+
+/// 一覧の行に書くと行の数だけあるが、直すのは 1 か所。
+#[test]
+fn rows_without_ids_are_reported_together() {
+    let h = framed(App::new(|_, _| {
+        div().flex_col().children((0..5).map(|_| box_().hover(|s| s.scale(1.1))).collect::<Vec<_>>())
+    }));
+    let [mistake] = h.mistakes() else { panic!("1 件だけのはず: {:#?}", h.mistakes()) };
+    assert!(mistake.contains("div[2]") && mistake.contains("ほか 2 か所"), "{mistake}");
+}
+
+/// 押せなくてよい、とアプリが言っている物。
+#[test]
+fn elements_meant_to_be_inert_need_no_id() {
+    let h = framed(App::new(|_, _| {
+        div().children([
+            button("送信中").disabled(true),
+            button("つかむ").draggable("card"),
+            button("閉じかけ").id(""),
+            button("隠れている").hidden(),
+        ])
+    }));
+    assert!(h.mistakes().is_empty(), "{:#?}", h.mistakes());
+}
+
 /// 幅ごとに 2 通り書いて片方を隠すのは、ふつうの書き方。同じ id でも画面に出るのは片方だけ。
 #[test]
 fn a_hidden_twin_is_not_a_mistake() {

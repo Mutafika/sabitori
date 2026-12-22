@@ -260,11 +260,17 @@ fn a_long_form_in_a_modal_has_a_grabbable_bar() {
     h.settle();
 
     let bars = h.frame().scroll_bars();
-    assert!(
-        bars.iter().any(|b| b.id == "edit::body"),
-        "ダイアログの中身に帯が無い: {:?}",
-        bars
-    );
+    let bar = bars
+        .iter()
+        .find(|b| b.id == "edit::body")
+        .unwrap_or_else(|| panic!("ダイアログの中身に帯が無い: {bars:?}"));
+
+    // 帯の下の方を押すと、そこまで飛ぶ (掴めている)。
+    let r = bar.rect;
+    h.press_at(r.origin.x + r.size.width - 4.0, r.origin.y + r.size.height - 10.0);
+    h.frame();
+    h.release();
+    assert!(h.scroll_y("edit::body").unwrap() > 100.0, "帯を押しても動かない");
 }
 
 /// **帯を付けても、欄の右端は欄のもの** (#90 のレビューで見つけた)。

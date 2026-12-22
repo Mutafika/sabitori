@@ -107,11 +107,48 @@ fn a_bar_under_an_external_overlay_is_not_grabbable() {
     assert_eq!(h.scroll_y("list").unwrap(), before, "外付け overlay の下で掴めた");
 }
 
-/// **2 つの引き方が同じ答えを出すこと。**
+/// **幕の中にある帯は掴めること。**その上にもう 1 枚開いたら、上の物が先。
 ///
-/// 押しは `scroll_bars()` から、hover は確保しない `scroll_bar_id_at()` から
-/// 引く。ここが食い違うと、**光っていない帯を掴む**（あるいは光っているのに
-/// 掴めない）。重なった時にどれを選ぶかまで含めて揃っている必要がある。
+/// 前は「手前の層に何かあれば譲る」だけだったので、`modal` の中の帯は見えていて、
+/// 指を乗せれば光るのに、掴めなかった。
+#[test]
+fn a_bar_inside_an_overlay_is_grabbable_until_something_opens_above_it() {
+    struct Dialog {
+        external: bool,
+        menu: bool,
+    }
+    impl Dialog {
+        fn body(&self) -> Element {
+            let list = App { menu_open: false, external: false }.list();
+            let menu = self.menu.then(|| App::curtain("menu"));
+            div().id("backdrop").w(Px(800.0)).h(Px(600.0)).flex_col().child(list).children(menu)
+        }
+    }
+    impl DeclarativeApp for Dialog {
+        fn view(&self, _ctx: &ViewContext) -> Element {
+            div().w(Px(800.0)).h(Px(600.0)).children((!self.external).then(|| self.body().overlay()))
+        }
+        fn overlay_view(&self, _ctx: &ViewContext) -> Option<Element> {
+            self.external.then(|| self.body())
+        }
+    }
+
+    for external in [false, true] {
+        for menu in [false, true] {
+            let mut h = Harness::new(Dialog { external, menu }, 800.0, 600.0);
+            h.frame();
+            h.press_at(ON_BAR.0, ON_BAR.1);
+            h.frame();
+            let moved = h.scroll_y("list").unwrap() > 0.0;
+            assert_eq!(moved, !menu, "external: {external}, menu: {menu}");
+        }
+    }
+}
+
+/// **並べた帯と、点から引いた帯が食い違わないこと。**
+///
+/// 押しも hover も `scroll_bar_id_at()` で選び、寸法は `scroll_bars()` から取る。
+/// ここが食い違うと、光っているのに掴めない。
 #[test]
 fn the_two_lookups_agree_on_which_bar_is_under_the_point() {
     let mut h = Harness::new(App { menu_open: false, external: false }, 800.0, 600.0);

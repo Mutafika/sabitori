@@ -28,12 +28,21 @@ impl PresenceAnimator {
     /// Call after building the element tree. Scans for elements with animate_presence
     /// and tracks which IDs are present this frame.
     pub fn update_presence(&mut self, element: &Element) {
+        self.update_presence_in([element]);
+    }
+
+    /// Same as [`Self::update_presence`] for a frame made of several trees (the page and
+    /// its overlay). Pass them all at once: an element counts as gone only when none of
+    /// them has it.
+    pub fn update_presence_in<'e>(&mut self, trees: impl IntoIterator<Item = &'e Element>) {
         // Mark all as not-present-this-frame
         for entry in self.entries.values_mut() {
             entry.present_this_frame = false;
         }
-        // Walk tree, mark present ones
-        self.scan_tree(element);
+        // Walk the trees, mark present ones
+        for tree in trees {
+            self.scan_tree(tree);
+        }
         // For newly absent elements, start exit animation
         for entry in self.entries.values_mut() {
             if !entry.present_this_frame {
