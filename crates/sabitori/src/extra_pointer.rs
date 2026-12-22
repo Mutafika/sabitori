@@ -1,21 +1,23 @@
 //! 別窓 ([`ExtraWindow`](crate::declarative::ExtraWindow)) 1 枚ぶんのポインタの状態 —
-//! ホバー、押下、管理スクロール (`.scroll(id)`)、掴める帯 (`.scrollbar_grab`)。
+//! ホバー、押下とその処理 (`.click`)、管理スクロール (`.scroll(id)`)、掴める帯
+//! (`.scrollbar_grab`)。
 //!
 //! 主窓は同じものを `AppState` に直に持っている。判断は同じ部品
-//! ([`resolve_hover`] / [`Bars`] / [`WheelLatch`] / `scroll_sync`) を通すので、
-//! 別窓だけ違う動きにはならない。GPU 資源を持たないので、窓無しにテストから叩ける。
+//! ([`resolve_hover`] / [`LiveState`] / [`Bars`] / [`WheelLatch`] / `scroll_sync`) を
+//! 通すので、別窓だけ違う動きにはならない。GPU 資源を持たないので、窓無しにテストから叩ける。
 //!
-//! 別窓で**まだ無い**もの: hover の ばね (`transition`)、tooltip (別窓は overlay を
-//! 描かない)、ドラッグ、テキスト選択。
+//! 別窓で**まだ無い**もの: tooltip (別窓は overlay を描かない)、ドラッグ、テキスト選択、
+//! 文字を打つ欄 (焦点は主窓が持つ)。
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use sabitori_core::build::BuildResult;
-use sabitori_core::{AppTheme, Cursor, Element, ScrollInfo};
+use sabitori_core::{Action, Cursor, Element, Managed, ScrollInfo, ViewContext};
 use sabitori_input::WheelPhase;
-use sabitori_widgets::ScrollView;
+use sabitori_widgets::{PresenceAnimator, ScrollView, StyleAnimator};
 
-use crate::runtime_shared::{resolve_hover, Bars};
+use crate::runtime_shared::{action_for, resolve_hover, Bars, LiveState};
 use crate::scroll_sync::{self, WheelLatch, MAX_RELAYOUT_STREAK};
 
 #[derive(Default)]
@@ -30,6 +32,12 @@ pub(crate) struct ExtraPointer {
     pub(crate) cursor: Option<Cursor>,
     /// 管理スクロールの状態。主窓の `scroll_states` とは別で、id は窓ごと。
     pub(crate) scroll_states: HashMap<String, ScrollView>,
+    /// `view_for` の `.click` が結んだ処理。
+    actions: Vec<(String, Action)>,
+    /// `view_for` に置いた、ばねを持つ部品 (`modal` など)。
+    managed: Vec<(String, Rc<dyn Managed>)>,
+    style_animator: StyleAnimator,
+    presence_animator: PresenceAnimator,
     bars: Bars,
     wheel_latch: WheelLatch,
     /// 寸法の食い違いで続けて組み直した回数 (主窓の `relayout_streak` と同じ)。
@@ -108,13 +116,31 @@ impl ExtraPointer {
             .route(build, &mut self.scroll_states, x, y, dx, dy, precise, phase)
     }
 
-    pub(crate) fn advance(&mut self, dt: f32) {
-        scroll_sync::tick_all(&mut self.scroll_states, dt);
+    /// `id` を押したときの処理 (`.click`)。
+    pub(crate) fn action_for(&self, id: &str) -> Option<Action> {
+        action_for(&self.actions, id)
     }
 
-    /// スクロールのばねが動いている (毎フレーム描き直す)。
+    pub(crate) fn advance(&mut self, dt: f32) {
+        scroll_sync::tick_all(&mut self.scroll_states, dt);
+        self.style_animator.tick(dt);
+        self.presence_animator.tick(dt);
+        for (_, part) in &self.managed {
+            part.advance(dt);
+        }
+    }
+
+    /// スクロール・見た目・入退場・部品のばねのどれかが動いている (毎フレーム描き直す)。
     pub(crate) fn animating(&self) -> bool {
         self.scroll_states.values().any(|sv| sv.is_animating())
+            || self.style_animator.is_animating()
+            || self.presence_animator.has_animations()
+            || self.managed.iter().any(|(_, part)| part.animating())
+    }
+
+    /// `ViewContext::presence` に渡す値。
+    pub(crate) fn presence(&self) -> HashMap<String, f32> {
+        self.presence_animator.all_progress()
     }
 
     /// `ViewContext::scroll_states` に渡す値。
@@ -137,14 +163,20 @@ impl ExtraPointer {
             .collect()
     }
 
-    /// `view_for` の木を組む前に: hover / active の見た目、管理スクロールの位置、
-    /// 帯の色。順番は主窓と同じ (テーマの塗りは状態の見た目より先)。
-    pub(crate) fn before_build(&mut self, root: &mut Element, theme: &AppTheme) {
-        sabitori_core::element::resolve_theme_tints(root, theme);
-        sabitori_core::element::resolve_text_colors(root, theme);
-        sabitori_core::element::apply_state_styles(root, &self.hovered, &self.pressed);
-        scroll_sync::patch_scroll_offsets(root, &mut self.scroll_states);
-        scroll_sync::paint_bar_state(root, self.bars.held(), self.bars.hover());
+    /// `view_for(ctx)` の木を組む前に: `.click` の処理と部品を引き取り、今の見た目を当てる。
+    pub(crate) fn before_build(&mut self, root: &mut Element, ctx: &ViewContext) {
+        self.actions = ctx.take_actions();
+        self.managed = ctx.take_managed();
+        LiveState {
+            theme: &ctx.theme,
+            hovered: &self.hovered,
+            pressed: &self.pressed,
+            style: &mut self.style_animator,
+            presence: &mut self.presence_animator,
+            scroll_states: &mut self.scroll_states,
+            bars: &self.bars,
+        }
+        .apply(&mut [root]);
     }
 
     /// 組んだあと: 測れた寸法を管理スクロールへ。`seen` (`view_for` に渡した寸法) と
@@ -172,19 +204,64 @@ mod tests {
     use super::*;
     use crate::testing::StubMeasure;
     use sabitori_core::build::build_tree_measured;
-    use sabitori_core::{div, text, Color, Dimension, Px};
+    use sabitori_core::render_list::RenderCommand;
+    use sabitori_core::{button, div, text, AppTheme, Color, Dimension, Point, Px};
+    use sabitori_widgets::{modal, ModalState, ModalStyle};
 
     const W: f32 = 400.0;
     const H: f32 = 300.0;
 
+    /// `view_for` に渡す `ctx` (ランタイムの `redraw_extra` と同じ欄を埋める)。
+    fn ctx(p: &ExtraPointer) -> ViewContext<'static> {
+        ViewContext {
+            width: W,
+            height: H,
+            safe_area: Default::default(),
+            window_controls: None,
+            window_state: Default::default(),
+            hovered: p.hovered.clone(),
+            focused: None,
+            mouse_x: p.mouse.0,
+            mouse_y: p.mouse.1,
+            shift_held: false,
+            cmd_held: false,
+            scroll_states: p.scroll_info(),
+            tooltip: None,
+            drag: None,
+            textures: Default::default(),
+            theme: AppTheme::default(),
+            presence: p.presence(),
+            images: None,
+            scale_factor: 1.0,
+            mono_advance: 0.6,
+            measurer: None,
+            managed: Default::default(),
+            actions: Default::default(),
+            text_selection: None,
+            checks: Default::default(),
+        }
+    }
+
     /// `view_for` を組む 1 周 (ランタイムの `redraw_extra` と同じ並び)。
-    fn frame(p: &mut ExtraPointer, view: impl Fn(&HashMap<String, ScrollInfo>) -> Element) -> BuildResult {
-        let seen = p.scroll_info();
-        let mut root = view(&seen);
-        p.before_build(&mut root, &AppTheme::default());
+    fn frame(p: &mut ExtraPointer, view: impl Fn(&ViewContext) -> Element) -> BuildResult {
+        let ctx = ctx(p);
+        let mut root = view(&ctx);
+        p.before_build(&mut root, &ctx);
         let build = build_tree_measured(&root, W, H, &StubMeasure);
-        p.after_build(&build, &seen);
+        p.after_build(&build, &ctx.scroll_states);
         build
+    }
+
+    /// 動いている物が落ち着くまで回して、最後の 1 枚を返す。
+    fn settle(p: &mut ExtraPointer, view: impl Fn(&ViewContext) -> Element) -> BuildResult {
+        for _ in 0..120 {
+            let build = frame(p, &view);
+            p.advance(1.0 / 60.0);
+            if !p.animating() {
+                return build;
+            }
+        }
+        panic!("落ち着かない");
     }
 
     fn button_view() -> Element {
@@ -229,8 +306,69 @@ mod tests {
         let build = frame(&mut p, |_| button_view());
         p.moved(Some(&build), 20.0, 20.0);
         let mut root = button_view();
-        p.before_build(&mut root, &AppTheme::default());
+        let ctx = ctx(&p);
+        p.before_build(&mut root, &ctx);
         assert_eq!(root.children[0].style.background, Color::from_hex("#404040"));
+    }
+
+    /// `button()` は色をばねで動かす。別窓にばねが無かった頃は、色だけが変わらなかった。
+    #[test]
+    fn a_button_changes_color_under_the_pointer() {
+        let view = |_: &ViewContext| div().child(button("閉じる").id("close"));
+        let fill = |build: &BuildResult| {
+            build.render_list.commands.iter().find_map(|c| match c {
+                RenderCommand::Rect(r) => Some(r.fill_color),
+                _ => None,
+            })
+        };
+        let mut p = ExtraPointer::default();
+        let build = frame(&mut p, view);
+        assert_eq!(fill(&build), None, "素の button() は塗りを持たない");
+        p.moved(Some(&build), 10.0, 10.0);
+        let build = settle(&mut p, view);
+        let lit = fill(&build).expect("乗ったら塗りが出る");
+        assert!(lit.a > 0.99, "{lit:?}");
+    }
+
+    /// `.click(ctx, id, ..)` の処理が、別窓でも押した所の id で引けること。
+    #[test]
+    fn a_click_handler_is_bound_in_this_window() {
+        struct App {
+            closed: u32,
+        }
+        let view = |ctx: &ViewContext| {
+            div().child(button("閉じる").click(ctx, "close", |app: &mut App| app.closed += 1))
+        };
+        let mut p = ExtraPointer::default();
+        let build = frame(&mut p, view);
+        let hit = crate::runtime_shared::press_hit(&build, Point::new(10.0, 10.0));
+        let id = hit.and_then(|h| h.click).expect("押せる");
+        let mut app = App { closed: 0 };
+        p.action_for(&id).expect("処理がある")(&mut app);
+        assert_eq!(app.closed, 1);
+        assert!(p.action_for("ほか").is_none());
+
+        // 消えたボタンの処理は残らない。
+        frame(&mut p, |_| div());
+        assert!(p.action_for("close").is_none());
+    }
+
+    /// ばねを持つ部品は、誰かが時間を進めないと開きかけのまま止まる。
+    #[test]
+    fn a_modal_opens_in_this_window() {
+        let state = ModalState::default();
+        let view = |ctx: &ViewContext| {
+            let style = ModalStyle::from_theme(&ctx.theme);
+            div().w(Px(W)).h(Px(H)).children(modal(ctx, "m", &state, &style, "消しますか?", vec![text("戻せません")]))
+        };
+        let mut p = ExtraPointer::default();
+        frame(&mut p, view);
+        assert!(!p.animating());
+        state.open();
+        frame(&mut p, view);
+        assert!(p.animating(), "開いている間は描き続ける");
+        settle(&mut p, view);
+        assert!(state.progress() > 0.99, "{}", state.progress());
     }
 
     #[test]
@@ -305,16 +443,16 @@ mod tests {
     fn a_changed_extent_asks_for_one_more_build() {
         let mut p = ExtraPointer::default();
         // 1 枚目: view はまだ枠を知らない → 測れたので、もう 1 枚
-        let seen = p.scroll_info();
+        let seen = ctx(&p);
         let mut root = list_view();
-        p.before_build(&mut root, &AppTheme::default());
+        p.before_build(&mut root, &seen);
         let build = build_tree_measured(&root, W, H, &StubMeasure);
-        assert!(p.after_build(&build, &seen));
+        assert!(p.after_build(&build, &seen.scroll_states));
         // 2 枚目: 同じ寸法なら要らない
-        let seen = p.scroll_info();
+        let seen = ctx(&p);
         let mut root = list_view();
-        p.before_build(&mut root, &AppTheme::default());
+        p.before_build(&mut root, &seen);
         let build = build_tree_measured(&root, W, H, &StubMeasure);
-        assert!(!p.after_build(&build, &seen));
+        assert!(!p.after_build(&build, &seen.scroll_states));
     }
 }

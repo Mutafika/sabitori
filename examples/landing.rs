@@ -353,6 +353,7 @@ fn home(ctx: &ViewContext, stars: u32, accent: Color) -> Element {
 // ── Screen 1: Features (2×3 grid) ─────────────────────────────────────────
 fn feature_card(icon_a: &str, icon_b: &str, accent: &str, title: &str, l1: &str, l2: &str) -> Element {
     div()
+        .id(title)
         .w(Px(300.0))
         .min_h(Px(170.0))
         .flex_col()
@@ -494,6 +495,7 @@ fn widget_card(ctx: &ViewContext, stars: u32, sw: f32) -> Element {
     ]);
 
     let chip = div()
+        .id("hover-chip")
         .flex_row()
         .items_center()
         .justify_center()

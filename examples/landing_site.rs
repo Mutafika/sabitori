@@ -232,6 +232,7 @@ fn home(ctx: &ViewContext, stars: u32, accent: Color) -> Element {
 
 fn feature_card(a: &str, b: &str, accent: &str, title: &str, l1: &str, l2: &str) -> Element {
     div()
+        .id(title)
         .w(Px(300.0))
         .min_h(Px(184.0))
         .flex_col()

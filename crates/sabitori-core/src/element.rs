@@ -3891,7 +3891,7 @@ impl Element {
         self
     }
 
-    /// Mark this element as focusable.
+    /// Mark this element as focusable. Needs an id: focus is kept by id.
     pub fn focusable(mut self) -> Self {
         self.focusable = true;
         self
@@ -3899,18 +3899,20 @@ impl Element {
 
     // -- Hover / Active state styles --
 
-    /// Set hover style overrides via a closure.
+    /// Set hover style overrides via a closure. Needs an id (`.id(..)` or
+    /// `.click(ctx, id, ..)`): the runtime remembers what the pointer is over by id.
     /// ```ignore
-    /// div().bg(surface).hover(|s| s.bg(surface_hover).scale(1.02))
+    /// div().id("card").bg(surface).hover(|s| s.bg(surface_hover).scale(1.02))
     /// ```
     pub fn hover(mut self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self {
         self.hover_style = Some(Box::new(f(StateStyle::default())));
         self
     }
 
-    /// Set active (pressed) style overrides via a closure.
+    /// Set active (pressed) style overrides via a closure. Needs an id, like
+    /// [`Element::hover`].
     /// ```ignore
-    /// div().bg(surface).active(|s| s.bg(surface_active).scale(0.98))
+    /// div().id("card").bg(surface).active(|s| s.bg(surface_active).scale(0.98))
     /// ```
     pub fn active(mut self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self {
         self.active_style = Some(Box::new(f(StateStyle::default())));
@@ -3954,7 +3956,7 @@ impl Element {
         self
     }
 
-    /// Mark this element as a click target. Bundles the standard
+    /// Mark this element as a click target (it needs an id for that). Bundles the standard
     /// affordance — pointer cursor on hover, a small scale-up + caller-
     /// supplied bg shift on hover, a tiny scale-down on active (press).
     /// No transitions: snap by default. If you want the change to
@@ -4064,7 +4066,8 @@ impl Element {
         self
     }
 
-    /// Mark this element as a drop zone (accepts dragged items).
+    /// Mark this element as a drop zone (accepts dragged items). Needs an id: `on_drop`
+    /// tells the app where the item landed by id.
     pub fn droppable(mut self) -> Self {
         self.drop_zone = true;
         self
@@ -4151,7 +4154,7 @@ impl StateStyle {
     /// 塗りをテーマに任せる ([`StateStyle::theme_tint`])。
     ///
     /// ```ignore
-    /// div().bg(t.surface).hover(|s| s.theme_tint())
+    /// div().id("card").bg(t.surface).hover(|s| s.theme_tint())
     /// ```
     pub fn theme_tint(mut self) -> Self {
         self.theme_tint = true;
