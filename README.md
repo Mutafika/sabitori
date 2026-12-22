@@ -47,13 +47,9 @@ impl DeclarativeApp for App {
                     .font_size(24.0)
                     .color(Color::from_hex("#c0caf5")),
                 button("Click Me")
-                    .id("btn")
-                    .accent(Color::from_hex("#7aa2f7")),
+                    .accent(Color::from_hex("#7aa2f7"))
+                    .click(ctx, "btn", |app: &mut App| app.clicks += 1),
             ])
-    }
-
-    fn on_click(&mut self, id: &str) {
-        if id == "btn" { self.clicks += 1; }
     }
 }
 
@@ -62,7 +58,7 @@ fn main() {
 }
 ```
 
-Anything you want to interact with needs an id — that is what click, hover, focus, and scroll are keyed on.
+Anything you want to interact with needs an id — that is what click, hover, focus, and scroll are keyed on. Keep ids unique: when two elements share one, pressing either runs the second one's handler.
 
 **Write what a click does next to the element that gets clicked:**
 
@@ -70,7 +66,7 @@ Anything you want to interact with needs an id — that is what click, hover, fo
 div().click(ctx, "save", |app: &mut App| app.saved = true)
 ```
 
-`click` assigns the id and registers the handler in one call, so there is no second place to keep in sync. For a list, capture the index instead of parsing it back out of the id:
+`click` assigns the id and registers the handler in one call, so there is no second place to keep in sync. The handler always takes your app — the type you pass to `run_declarative` — not a part of it. For a list, capture the index instead of parsing it back out of the id:
 
 ```rust
 div().click(ctx, format!("row-{i}"), move |app: &mut App| app.selected = Some(i))
@@ -133,10 +129,10 @@ struct App { name: TextInputState, saved: Option<String> }
 
 impl DeclarativeApp for App {
     fn view(&self, ctx: &ViewContext) -> Element {
-        text_input(ctx, "name", &self.name, &TextInputStyle::default_dark())
-    }
-    fn on_click(&mut self, id: &str) {
-        if id == "save" { self.saved = Some(self.name.text()); }
+        div().flex_col().children([
+            text_input(ctx, "name", &self.name, &TextInputStyle::default_dark()),
+            button("Save").click(ctx, "save", |app: &mut App| app.saved = Some(app.name.text())),
+        ])
     }
 }
 ```
@@ -190,7 +186,10 @@ h.click("save");            // now the handler sees the typed value
 h.scroll("file-list", 400.0);
 h.settle();                 // let springs finish (needed for scroll_intents)
 assert_eq!(h.app().saved.as_deref(), Some("hello"));
+assert!(h.mistakes().is_empty());  // duplicate ids, `click` on the wrong type
 ```
+
+`mistakes()` collects what compiles and then quietly does nothing. It needs no clicking: an element counts as soon as `frame()` puts it on screen. Running the app in a debug build logs the same lines.
 
 `frame()` does not advance time. Anything spring-driven — momentum scroll, `scroll_intents`, style animation — needs `tick(dt)` or `settle()`.
 

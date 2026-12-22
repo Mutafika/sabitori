@@ -11,7 +11,7 @@
 //!     .flex_col()
 //!     .children([
 //!         text("Hello").font_size(24.0).color(theme.text_primary),
-//!         button("Click").accent(theme.primary).on_click(|| log("clicked")),
+//!         button("Click").accent(theme.primary).click(ctx, "go", |app: &mut App| app.go()),
 //!     ])
 //! ```
 
@@ -774,7 +774,12 @@ pub struct ElementStyle {
     pub scale: f32,
 
     // Text (inherited)
+    /// 文字の色。[`Element::color`] を書かなければ、ランタイムがテーマと下の地から決める
+    /// ([`resolve_text_colors`])。テーマを持たない描き方 (`offscreen`、`sabitori-reel`、
+    /// [`build_tree`](crate::build::build_tree) を直に呼ぶ) では、既定の白のまま。
     pub color: Color,
+    /// [`Element::color`] で色を指定したか。
+    pub color_set: bool,
     pub font_size: f32,
     pub bold: bool,
     /// 斜体。 フォントが斜体の face を持たない場合は cosmic-text が傾けて代用する。
@@ -988,6 +993,7 @@ impl Default for ElementStyle {
             translate_y: 0.0,
             scale: 1.0,
             color: Color::WHITE,
+            color_set: false,
             font_size: 14.0,
             bold: false,
             italic: false,
@@ -1584,6 +1590,70 @@ pub fn resolve_theme_tints(element: &mut Element, theme: &crate::AppTheme) {
         }
     for child in &mut element.children {
         resolve_theme_tints(child, theme);
+    }
+}
+
+/// これ以上のコントラストがあれば、文字として読める (WCAG AA の本文)。
+const READABLE: f32 = 4.5;
+/// 読みやすくはないが、見えてはいる。既定の白をそのまま残してよい下限。
+const VISIBLE: f32 = 2.0;
+
+/// [`Element::color`] を書いていない文字 (`text()` と `button()` のラベル) に色を入れる。
+///
+/// 以前は白で固定だった。明るいテーマで色を書き忘れると、白い地に白で描かれて
+/// **見えない** — コンパイルも実行も通り、画面を見るまで気づかない。
+///
+/// 地は、その文字を囲む箱の塗りを外から順に重ねた色で、いちばん下はテーマの `bg`。
+/// その上で読める色を、次の順に選ぶ:
+///
+/// 1. テーマの `text_primary`。テーマ自身の面 (`surface` など) の上では必ずこれ
+/// 2. 白。`.accent()` のボタンのように、テーマと違う色で塗った所は今までどおり
+/// 3. 黒。白も見えない所 (黄色や白で塗った札)
+///
+/// 画像の上は場所で色が違うので地が分からず、白のままにする。兄弟として後ろに敷いた
+/// 箱も地に数えない。どちらも [`Element::color`] を書くこと。
+///
+/// `view()` の直後、`StyleAnimator` と [`apply_state_styles`] より**前に**呼ぶ
+/// (どちらも `color` を読むので)。
+pub fn resolve_text_colors(element: &mut Element, theme: &crate::AppTheme) {
+    // 淡い配色のテーマは、自分の面の上でも READABLE に届かないことがある。そこで白に
+    // 化けないよう、「テーマ自身の面の上と同じくらい読める」なら足りることにする。
+    let enough = [theme.bg, theme.surface, theme.elevated, theme.hover_bg, theme.select_bg]
+        .into_iter()
+        .map(|face| theme.text_primary.contrast_ratio(face.over(theme.bg)))
+        .fold(READABLE, f32::min);
+    color_text_over(element, theme.text_primary, enough, Some(theme.bg));
+}
+
+/// `under` = 親の地の色。`None` なら分からない。
+fn color_text_over(element: &mut Element, themed: Color, enough: f32, under: Option<Color>) {
+    let style = &mut element.style;
+    let fill = if crate::build::has_gradient(style) {
+        style.background.lerp(style.gradient_end, 0.5)
+    } else {
+        style.background
+    };
+    let ground = match element.kind {
+        ElementKind::Image { .. } => None,
+        _ => crate::build::backdrop_under(under, fill, false),
+    };
+    let draws_text = matches!(element.kind, ElementKind::Text { .. } | ElementKind::Button { .. });
+    // `style.color` を直に書いた色も残す (白だけは既定と見分けられない)。
+    if draws_text
+        && !style.color_set
+        && style.color == Color::WHITE
+        && let Some(ground) = ground
+    {
+        style.color = if themed.contrast_ratio(ground) >= enough {
+            themed
+        } else if Color::WHITE.contrast_ratio(ground) >= VISIBLE {
+            Color::WHITE
+        } else {
+            Color::BLACK
+        };
+    }
+    for child in &mut element.children {
+        color_text_over(child, themed, enough, ground);
     }
 }
 
@@ -3212,8 +3282,11 @@ impl Element {
     // -- Text --
 
     /// Set text color.
+    ///
+    /// 書かなければ、下の地で読めるテーマの色になる ([`resolve_text_colors`])。
     pub fn color(mut self, c: Color) -> Self {
         self.style.color = c;
+        self.style.color_set = true;
         self
     }
 
@@ -3692,7 +3765,10 @@ impl Element {
 
     // -- Events --
 
-    /// Set click handler.
+    /// **呼ばれない。** 渡した処理を動かすランタイムは無く、「押せる場所」になるだけ。
+    ///
+    /// 押したときの処理は [`Element::click`] に書く。
+    #[deprecated(since = "0.67.0", note = "渡した処理は呼ばれない。`.click(ctx, id, |app: &mut App| ..)` を使う")]
     pub fn on_click(mut self, handler: impl FnMut() + 'static) -> Self {
         self.on_click = Some(Box::new(handler));
         self
@@ -3742,7 +3818,12 @@ impl Element {
     /// # 型注釈
     ///
     /// 引数の `|app: &mut App|` は書く必要がある (どのアプリ型かはここからしか
-    /// 分からないため)。 間違った型を書けばコンパイルエラーになる。
+    /// 分からないため)。
+    ///
+    /// ⚠️ **違う型を書いてもコンパイルは通り、押しても何も起きない** (`ViewContext` は
+    /// アプリの型を型では持っていないため)。設定だけを持つ構造体を触りたいときも、
+    /// 受け取るのはアプリ: `|app: &mut App| app.settings.dark = true`。debug ビルドでは、
+    /// 押さなくてもその要素が画面に出た時点でログに出る ([`ViewChecks`](crate::ViewChecks))。
     ///
     /// # 併用
     ///
@@ -3755,6 +3836,7 @@ impl Element {
         handler: impl Fn(&mut A) + 'static,
     ) -> Self {
         let id = id.into();
+        ctx.checks.click_takes::<A>(&id);
         ctx.register_action(
             id.clone(),
             std::rc::Rc::new(move |any: &mut dyn std::any::Any| {
@@ -3764,10 +3846,18 @@ impl Element {
                 }
             }),
         );
-        self.id(id)
+        let mut clickable = self.id(id);
+        // 「押すと動く」の印 (`HitRegion::has_click_handler`)。処理そのものは上で結んであり、
+        // これは呼ばれない。
+        clickable.on_click = Some(Box::new(|| {}));
+        clickable
     }
 
-    /// Set hover handler.
+    /// **呼ばれない。** 渡した処理を動かすランタイムは無い。
+    ///
+    /// 見た目を変えるなら [`Element::hover`]、乗った・外れたを知るなら
+    /// `DeclarativeApp::on_hover_change`。
+    #[deprecated(since = "0.67.0", note = "渡した処理は呼ばれない。見た目は `.hover(|s| ..)`、知らせは `DeclarativeApp::on_hover_change` を使う")]
     pub fn on_hover(mut self, handler: impl FnMut() + 'static) -> Self {
         self.on_hover = Some(Box::new(handler));
         self
@@ -3776,7 +3866,7 @@ impl Element {
     /// 支援技術に伝える役割を設定する。
     ///
     /// ```ignore
-    /// div().role(Role::Button).label("閉じる").on_click(|| {})
+    /// div().role(Role::Button).label("閉じる").click(ctx, "close", |app: &mut App| app.close())
     /// ```
     ///
     /// 嘘の役割は無いより悪い。 迷ったら設定しない ([`Role::Group`] 扱い)。
@@ -4165,6 +4255,88 @@ impl StateStyle {
 }
 
 /// 幅の区分ごとの上書き ([#97](https://github.com/Mutafika/sabitori/issues/97))。
+#[cfg(test)]
+mod text_color_tests {
+    use super::*;
+    use crate::AppTheme;
+
+    fn themes() -> [AppTheme; 6] {
+        [
+            AppTheme::midnight(),
+            AppTheme::tokyo_night(),
+            AppTheme::catppuccin(),
+            AppTheme::nord(),
+            AppTheme::dracula(),
+            AppTheme::light(),
+        ]
+    }
+
+    /// `ground` の中に置いた、色を書いていない文字の色。
+    fn color_in(ground: Element, theme: &AppTheme) -> Color {
+        let mut root = ground.child(text("字"));
+        resolve_text_colors(&mut root, theme);
+        root.children[0].style.color
+    }
+
+    fn card(fill: Color) -> Element {
+        div().bg(fill)
+    }
+
+    /// テーマの面の上なら、どれだけ淡い配色でもテーマの文字色。白や黒に化けない。
+    #[test]
+    fn the_theme_color_is_used_on_every_surface_of_every_theme() {
+        for theme in themes() {
+            assert_eq!(color_in(div(), &theme), theme.text_primary, "塗りの無い箱");
+            for face in [theme.bg, theme.surface, theme.elevated, theme.hover_bg, theme.select_bg] {
+                assert_eq!(color_in(card(face), &theme), theme.text_primary, "{face:?}");
+            }
+        }
+    }
+
+    /// テーマの文字色では読めない地に置いても、必ず見える。
+    #[test]
+    fn whatever_the_fill_the_text_can_be_seen() {
+        for theme in themes() {
+            for hex in ["#ffffff", "#ffe45c", "#2f6fed", "#d13438", "#107c10", "#808080", "#000000"] {
+                let fill = Color::from_hex(hex);
+                let ratio = color_in(card(fill), &theme).contrast_ratio(fill);
+                assert!(ratio >= VISIBLE, "{hex} の上で {ratio}");
+            }
+        }
+    }
+
+    /// 透けた塗りは、下の地と混ぜてから見る。暗いテーマに薄く敷いた白は、まだ暗い。
+    #[test]
+    fn a_translucent_fill_is_judged_by_what_shows_through() {
+        let dark = AppTheme::midnight();
+        assert_eq!(color_in(card(Color::WHITE.with_alpha(0.05)), &dark), dark.text_primary);
+        assert_eq!(color_in(card(Color::WHITE.with_alpha(0.95)), &dark), Color::BLACK);
+    }
+
+    #[test]
+    fn a_gradient_counts_as_a_fill() {
+        let light = AppTheme::light();
+        let deep = div().gradient(Color::from_hex("#1b2a6b"), Color::from_hex("#0b1030"), 90.0);
+        assert_eq!(color_in(deep, &light), Color::WHITE);
+    }
+
+    /// 画像の上は、どこに何色があるか分からない。今までどおり白。
+    #[test]
+    fn text_over_an_image_keeps_the_default() {
+        let photo = image("photo", ImageData::new(vec![255; 4], 1, 1));
+        assert_eq!(color_in(photo, &AppTheme::light()), Color::WHITE);
+    }
+
+    /// `style.color` を直に書いた色も、選んだ色として残す。
+    #[test]
+    fn a_color_set_on_the_style_itself_survives() {
+        let mut label = text("字");
+        label.style.color = Color::from_hex("#d13438");
+        resolve_text_colors(&mut label, &AppTheme::light());
+        assert_eq!(label.style.color, Color::from_hex("#d13438"));
+    }
+}
+
 #[cfg(test)]
 mod size_rule_tests {
     use super::*;

@@ -46,6 +46,7 @@ mod runtime_shared;
 // 別窓 1 枚ぶんのポインタの状態 (ホバー・管理スクロール)。 crate 内部専用。
 mod extra_pointer;
 mod overflow_debug;
+mod mistakes;
 pub mod slider_sync;
 pub mod image_runtime;
 pub mod hot_reload;

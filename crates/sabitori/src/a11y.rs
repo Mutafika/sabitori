@@ -450,6 +450,27 @@ mod tests {
         assert!(node_of(&t, "×").is_none(), "見た目の文字が名前になっている");
     }
 
+    /// `.click` を付けた物は押せるので、文字もラベルも無くても出る (アイコンだけのボタンなど)。
+    /// id だけの入れ物は出さない。
+    #[test]
+    fn a_clickable_element_without_text_is_still_exposed() {
+        use sabitori_core::ViewContext;
+        struct App;
+        impl crate::DeclarativeApp for App {
+            fn view(&self, ctx: &ViewContext) -> sabitori_core::Element {
+                let icon = || div().w(Px(24.0)).h(Px(24.0));
+                div().w_full().h_full().children([
+                    icon().click(ctx, "gear", |_: &mut App| {}),
+                    icon().id("spacer"),
+                ])
+            }
+        }
+        let mut h = crate::testing::Harness::new(App, 200.0, 100.0);
+        let t = tree_update(h.frame(), "テスト", None, 1.0);
+        let pressable = t.update.nodes.iter().filter(|(_, n)| n.supports_action(Action::Click));
+        assert_eq!(pressable.count(), 1);
+    }
+
     /// **本文が読める。** 押せるものだけ並べると中身の無い画面になる。
     #[test]
     fn body_text_is_part_of_the_tree() {

@@ -191,8 +191,6 @@ impl DeclarativeApp for Dashboard {
             ])
     }
 
-    fn on_click(&mut self, _id: &str) {}
-
     fn on_input(&mut self, event: &InputEvent) -> bool {
         match event {
             InputEvent::CharInput(c) => {

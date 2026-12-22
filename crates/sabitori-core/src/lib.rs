@@ -1,6 +1,7 @@
 mod color;
 mod geometry;
 mod theme;
+pub mod checks;
 pub mod element;
 pub mod render_list;
 pub mod build;
@@ -14,6 +15,7 @@ pub mod path;
 pub mod vertical;
 pub mod svg;
 
+pub use checks::ViewChecks;
 pub use color::Color;
 pub use geometry::{Corners, Edges, Point, Rect, Size, TextMetrics};
 pub use theme::AppTheme;
@@ -279,6 +281,8 @@ pub struct ViewContext<'a> {
     /// 選ばれている文字の範囲 (直前に描いたフレームの時点)。直に触らず
     /// [`ViewContext::text_selection`] を使う。
     pub text_selection: Option<SelectedText>,
+    /// 書き間違いの見張り。手で組むテストは `Default::default()` (何も調べない)。
+    pub checks: ViewChecks,
 }
 
 /// **ランタイムに配線を任せるものの目印。**
@@ -769,7 +773,29 @@ mod view_context_tests {
             managed: Default::default(),
             actions: Default::default(),
             text_selection: None,
+            checks: Default::default(),
         }
+    }
+
+    /// `.click` で処理を結んだ要素だけが「押すと動く」。id だけの要素とは区別できること。
+    #[test]
+    fn click_marks_the_region_as_having_a_handler() {
+        use element::{div, Px};
+        let ctx = ctx(None);
+        let item = || div().w(Px(10.0)).h(Px(10.0));
+        let root = div().children([
+            item().click(&ctx, "save", |_: &mut ()| {}),
+            item().click(&ctx, "busy", |_: &mut ()| {}).disabled(true),
+            item().id("note"),
+        ]);
+        let built = build::build_tree(&root, 100.0, 100.0);
+        let handled = |id: &str| {
+            let region = built.hit_regions.iter().find(|r| r.id.as_deref() == Some(id));
+            region.expect("領域がある").has_click_handler
+        };
+        assert!(handled("save"));
+        assert!(!handled("busy"), "無効な要素は押しても鳴らない");
+        assert!(!handled("note"));
     }
 
     /// 頼まれた注文 (URL と、頼んだ大きさ) の記録。

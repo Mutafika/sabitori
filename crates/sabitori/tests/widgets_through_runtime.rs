@@ -14,7 +14,7 @@
 use sabitori::testing::Harness;
 use sabitori::{div, DeclarativeApp, Element, InputEvent, Px, ScrollIntent, ViewContext};
 use sabitori_widgets::{
-    split_pane, table, table_clicked_row, tree_clicked_row, tree_view, virtual_list, Cell,
+    MenuBarState, MenuBarStyle, MenuDef, MenuItemDef, split_pane, table, table_clicked_row, tree_clicked_row, tree_view, virtual_list, Cell,
     SplitDirection, SplitPaneState, SplitPaneStyle, TableColumn, TableState, TableStyle, TreeNode,
     TreeViewStyle,
 };
@@ -1167,4 +1167,67 @@ fn a_left_click_outside_the_menu_still_lands_on_the_backdrop() {
     let b = h.rect_of("b").unwrap();
     h.click_at(b.origin.x + 200.0, b.origin.y + 20.0);
     assert_eq!(h.app().clicked, ["ctx-backdrop"]);
+}
+
+// ---------------------------------------------------------------------------
+// menu_bar
+// ---------------------------------------------------------------------------
+
+struct MenuBarApp {
+    bar: MenuBarState,
+    menus: Vec<MenuDef>,
+    picked: Option<String>,
+}
+
+impl DeclarativeApp for MenuBarApp {
+    fn view(&self, ctx: &ViewContext) -> Element {
+        let style = MenuBarStyle::from_theme(&ctx.theme);
+        div().w_full().h_full().child(self.bar.bar(&self.menus, ctx.hovered.as_deref(), &style))
+    }
+    fn overlay_view(&self, ctx: &ViewContext) -> Option<Element> {
+        let style = MenuBarStyle::from_theme(&ctx.theme);
+        self.bar.overlay(&self.menus, ctx.width, ctx.height, ctx.hovered.as_deref(), &style)
+    }
+    fn on_click(&mut self, id: &str) {
+        if let Some(action) = self.bar.handle_click(id, &self.menus) {
+            self.picked = Some(action);
+        }
+    }
+    fn on_hover_change(&mut self, id: Option<&str>) {
+        self.bar.handle_hover(id, &self.menus);
+    }
+}
+
+/// 開いている間は、重ね物に描いた見出しの写しが本物の上に乗る。写しの上でも、隣のメニューへ
+/// 移る・もう一度押して閉じるが効くこと。写しが本物と同じ id を名乗らないこと。
+#[test]
+fn an_open_menu_bar_still_answers_through_its_overlay() {
+    let menus = vec![
+        MenuDef::new("file", "ファイル", vec![MenuItemDef::action("open", "開く")]),
+        MenuDef::new("edit", "編集", vec![MenuItemDef::action("undo", "取り消す")]),
+    ];
+    let mut h = Harness::new(MenuBarApp { bar: MenuBarState::new(), menus, picked: None }, 600.0, 400.0);
+    h.frame();
+    h.click("__menubar:file");
+    h.frame();
+    assert_eq!(h.app().bar.open_index(), Some(0));
+
+    let edit = h.rect_of("__menubar:edit").expect("隣の見出し");
+    let (x, y) = (edit.origin.x + 4.0, edit.origin.y + 4.0);
+    h.move_to(x, y);
+    h.frame();
+    assert_eq!(h.app().bar.open_index(), Some(1), "乗せるだけで隣へ移る");
+
+    h.click("__menuitem:undo");
+    h.frame();
+    assert_eq!(h.app().picked.as_deref(), Some("undo"));
+    assert_eq!(h.app().bar.open_index(), None);
+
+    h.click_at(x, y);
+    h.frame();
+    assert_eq!(h.app().bar.open_index(), Some(1));
+    h.click_at(x, y);
+    h.frame();
+    assert_eq!(h.app().bar.open_index(), None, "開いている見出しを押すと閉じる");
+    assert!(h.mistakes().is_empty(), "{:#?}", h.mistakes());
 }

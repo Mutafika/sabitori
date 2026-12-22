@@ -181,9 +181,9 @@ fn live_badge(t: f32) -> Element {
         ])
 }
 
-fn cta_primary(id: &str, label: &str) -> Element {
+fn cta_primary(ctx: &ViewContext, id: &str, label: &str, act: fn(&mut Landing)) -> Element {
     div()
-        .id(id)
+        .click(ctx, id, act)
         .cursor(Cursor::Pointer)
         .flex_row()
         .items_center()
@@ -202,9 +202,9 @@ fn cta_primary(id: &str, label: &str) -> Element {
             .color(hex("#0b0d16"))])
 }
 
-fn cta_ghost(id: &str, label: &str) -> Element {
+fn cta_ghost(ctx: &ViewContext, id: &str, label: &str, act: fn(&mut Landing)) -> Element {
     div()
-        .id(id)
+        .click(ctx, id, act)
         .cursor(Cursor::Pointer)
         .flex_row()
         .items_center()
@@ -223,7 +223,7 @@ fn cta_ghost(id: &str, label: &str) -> Element {
 }
 
 // ── Nav bar with a spring-driven active underline ─────────────────────────
-fn nav_bar(cw: f32, cur: usize, prev: usize, trans: f32, accent: Color, t: f32) -> Element {
+fn nav_bar(ctx: &ViewContext, cw: f32, cur: usize, prev: usize, trans: f32, accent: Color, t: f32) -> Element {
     let tabw = 112.0;
     let gap = 6.0;
     let center = |i: usize| (i as f32) * (tabw + gap) + tabw / 2.0;
@@ -246,7 +246,7 @@ fn nav_bar(cw: f32, cur: usize, prev: usize, trans: f32, accent: Color, t: f32) 
         .map(|i| {
             let active = i == cur;
             div()
-                .id(format!("nav-{i}"))
+                .click(ctx, format!("nav-{i}"), move |app: &mut Landing| app.goto(i))
                 .cursor(Cursor::Pointer)
                 .w(Px(tabw))
                 .h(Px(30.0))
@@ -298,7 +298,7 @@ fn nav_bar(cw: f32, cur: usize, prev: usize, trans: f32, accent: Color, t: f32) 
 }
 
 // ── Screen 0: Home ────────────────────────────────────────────────────────
-fn home(stars: u32, accent: Color) -> Element {
+fn home(ctx: &ViewContext, stars: u32, accent: Color) -> Element {
     let headline = div().flex_col().items_center().gap(0.0).children([
         text("Build UI in Rust that")
             .font_size(58.0)
@@ -326,8 +326,8 @@ fn home(stars: u32, accent: Color) -> Element {
     ]);
 
     let cta = div().flex_row().gap(14.0).children([
-        cta_primary("cta-star", &format!("★  Star   {stars}")),
-        cta_ghost("nav-1", "Explore features  →"),
+        cta_primary(ctx, "home-star", &format!("★  Star   {stars}"), |app| app.stars += 1),
+        cta_ghost(ctx, "home-features", "Explore features  →", |app| app.goto(1)),
     ]);
 
     let trust = div().flex_row().gap(8.0).children([
@@ -458,7 +458,7 @@ fn code_panel(t: f32) -> Element {
         .children([titlebar, div().w_full().h(Px(1.0)).bg(hex(BORDER)), body])
 }
 
-fn widget_card(stars: u32, sw: f32) -> Element {
+fn widget_card(ctx: &ViewContext, stars: u32, sw: f32) -> Element {
     // Animated toggle — its knob eases across on state change (see `sw`).
     let track_col = hex(BORDER).lerp(hex(ACCENT_GREEN), sw);
     let knob = div()
@@ -469,7 +469,7 @@ fn widget_card(stars: u32, sw: f32) -> Element {
         .rounded_px(999.0)
         .bg(hex(TEXT_HI));
     let track = div()
-        .id("sw-anim")
+        .click(ctx, "sw-anim", |app: &mut Landing| app.toggle = !app.toggle)
         .cursor(Cursor::Pointer)
         .w(Px(52.0))
         .h(Px(28.0))
@@ -524,10 +524,10 @@ fn widget_card(stars: u32, sw: f32) -> Element {
         ])
 }
 
-fn showcase_screen(stars: u32, sw: f32, t: f32) -> Element {
+fn showcase_screen(ctx: &ViewContext, stars: u32, sw: f32, t: f32) -> Element {
     div().flex_col().items_center().gap(20.0).children([
         eyebrow("DOGFOODED · THIS PANEL RENDERS ITSELF"),
-        div().flex_row().items_start().gap(20.0).children([code_panel(t), widget_card(stars, sw)]),
+        div().flex_row().items_start().gap(20.0).children([code_panel(t), widget_card(ctx, stars, sw)]),
     ])
 }
 
@@ -551,7 +551,7 @@ fn step(n: &str, title: &str, body: &str) -> Element {
     ])
 }
 
-fn start_screen(stars: u32) -> Element {
+fn start_screen(ctx: &ViewContext, stars: u32) -> Element {
     let terminal = div()
         .w(Px(440.0))
         .flex_col()
@@ -581,8 +581,8 @@ fn start_screen(stars: u32) -> Element {
         ]),
         div().flex_row().items_start().gap(28.0).children([terminal, steps]),
         div().flex_row().gap(14.0).children([
-            cta_primary("cta-star", &format!("★  Star on GitHub   {stars}")),
-            cta_ghost("nav-0", "←  Back to home"),
+            cta_primary(ctx, "start-star", &format!("★  Star on GitHub   {stars}"), |app| app.stars += 1),
+            cta_ghost(ctx, "start-home", "←  Back to home", |app| app.goto(0)),
         ]),
     ])
 }
@@ -612,12 +612,12 @@ impl Landing {
         }
     }
 
-    fn screen(&self, idx: usize, t: f32, accent: Color) -> Element {
+    fn screen(&self, ctx: &ViewContext, idx: usize, t: f32, accent: Color) -> Element {
         match idx {
-            0 => home(self.stars, accent),
+            0 => home(ctx, self.stars, accent),
             1 => features_screen(),
-            2 => showcase_screen(self.stars, self.sw, t),
-            _ => start_screen(self.stars),
+            2 => showcase_screen(ctx, self.stars, self.sw, t),
+            _ => start_screen(ctx, self.stars),
         }
     }
 }
@@ -672,11 +672,11 @@ impl DeclarativeApp for Landing {
             let e = ease_out_cubic(self.trans);
             let off = 54.0;
             vec![
-                stage_screen(cw, stage_h, self.screen(self.prev, t, accent), -self.dir * e * off, 1.0 - e),
-                stage_screen(cw, stage_h, self.screen(self.cur, t, accent), self.dir * (1.0 - e) * off, e),
+                stage_screen(cw, stage_h, self.screen(ctx, self.prev, t, accent), -self.dir * e * off, 1.0 - e),
+                stage_screen(cw, stage_h, self.screen(ctx, self.cur, t, accent), self.dir * (1.0 - e) * off, e),
             ]
         } else {
-            vec![stage_screen(cw, stage_h, self.screen(self.cur, t, accent), 0.0, 1.0)]
+            vec![stage_screen(cw, stage_h, self.screen(ctx, self.cur, t, accent), 0.0, 1.0)]
         };
 
         let stage = div().w(Px(cw)).h(Px(stage_h)).children(stage_kids);
@@ -698,22 +698,10 @@ impl DeclarativeApp for Landing {
             .pb(Px(20.0))
             .children([
                 backdrop(ctx.width, ctx.height, t),
-                nav_bar(cw, self.cur, self.prev, self.trans, accent, t),
+                nav_bar(ctx, cw, self.cur, self.prev, self.trans, accent, t),
                 stage,
                 footer,
             ])
-    }
-
-    fn on_click(&mut self, id: &str) {
-        if let Some(rest) = id.strip_prefix("nav-") {
-            if let Ok(i) = rest.parse::<usize>() {
-                self.goto(i);
-            }
-        } else if id == "cta-star" {
-            self.stars += 1;
-        } else if id == "sw-anim" {
-            self.toggle = !self.toggle;
-        }
     }
 }
 

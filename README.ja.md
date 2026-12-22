@@ -47,13 +47,9 @@ impl DeclarativeApp for App {
                     .font_size(24.0)
                     .color(Color::from_hex("#c0caf5")),
                 button("Click Me")
-                    .id("btn")
-                    .accent(Color::from_hex("#7aa2f7")),
+                    .accent(Color::from_hex("#7aa2f7"))
+                    .click(ctx, "btn", |app: &mut App| app.clicks += 1),
             ])
-    }
-
-    fn on_click(&mut self, id: &str) {
-        if id == "btn" { self.clicks += 1; }
     }
 }
 
@@ -62,7 +58,7 @@ fn main() {
 }
 ```
 
-**操作したいものには id を付けること。** クリック・ホバー・フォーカス・スクロールは全部 id を鍵にしています。
+**操作したいものには id を付けること。** クリック・ホバー・フォーカス・スクロールは全部 id を鍵にしています。id は画面の中で 1 つだけにします。2 つの要素が同じ id を名乗ると、どちらを押しても後に書いた方の処理が鳴ります。
 
 **押したら何が起きるかは、押される要素のところに書きます：**
 
@@ -70,7 +66,7 @@ fn main() {
 div().click(ctx, "save", |app: &mut App| app.saved = true)
 ```
 
-`click` は id の割り当てとハンドラの登録を 1 回でやるので、**同期を取るべき 2 つ目の場所が存在しません**。一覧なら、id から数字を切り出す代わりに添字を捕まえます：
+`click` は id の割り当てとハンドラの登録を 1 回でやるので、**同期を取るべき 2 つ目の場所が存在しません**。処理が受け取るのは、いつもアプリ (`run_declarative` に渡した型) です。その一部ではありません。一覧なら、id から数字を切り出す代わりに添字を捕まえます：
 
 ```rust
 div().click(ctx, format!("row-{i}"), move |app: &mut App| app.selected = Some(i))
@@ -133,10 +129,10 @@ struct App { name: TextInputState, saved: Option<String> }
 
 impl DeclarativeApp for App {
     fn view(&self, ctx: &ViewContext) -> Element {
-        text_input(ctx, "name", &self.name, &TextInputStyle::default_dark())
-    }
-    fn on_click(&mut self, id: &str) {
-        if id == "save" { self.saved = Some(self.name.text()); }
+        div().flex_col().children([
+            text_input(ctx, "name", &self.name, &TextInputStyle::default_dark()),
+            button("Save").click(ctx, "save", |app: &mut App| app.saved = Some(app.name.text())),
+        ])
     }
 }
 ```
@@ -190,7 +186,10 @@ h.click("save");            // ここで初めてハンドラが打った値を�
 h.scroll("file-list", 400.0);
 h.settle();                 // ばねを終わらせる (scroll_intents に必要)
 assert_eq!(h.app().saved.as_deref(), Some("hello"));
+assert!(h.mistakes().is_empty());  // id の重複、`click` の型違い
 ```
+
+`mistakes()` は、**コンパイルは通るのに黙って何も起きない書き方**を集めます。押して回る必要はなく、`frame()` で画面に出た時点で載ります。debug ビルドでアプリを動かせば、同じ内容がログにも出ます。
 
 **`frame()` は時間を進めません。** 慣性スクロール・`scroll_intents`・style アニメーションなど、ばねで動くものは `tick(dt)` か `settle()` が要ります。
 

@@ -57,7 +57,6 @@ impl sabitori::DeclarativeApp for Form {
                 .id("save")
                 .w(Px(80.0))
                 .h(Px(32.0))
-                .on_click(|| {})
                 .child(text("保存")),
             div().scroll("list").flex_1().flex_col().children(rows),
         ])
@@ -232,7 +231,6 @@ impl sabitori::DeclarativeApp for Palette {
                 .id("open")
                 .w(Px(80.0))
                 .h(Px(32.0))
-                .on_click(|| {})
                 .child(text("開く")),
         );
         // パレット外の focusable。 フォーカスを奪ってみる相手役。
@@ -417,7 +415,7 @@ fn the_capture_snapshot_follows_layout_changes() {
     impl sabitori::DeclarativeApp for Panel {
         fn view(&self, _ctx: &ViewContext) -> Element {
             if self.show {
-                div().id("panel").w_full().h_full().on_click(|| {})
+                div().id("panel").w_full().h_full()
             } else {
                 div()
             }

@@ -259,6 +259,8 @@ pub struct Harness<A: DeclarativeApp> {
     height: f32,
     /// `None` ならスタブ。 [`Self::with_real_text`] で実物の計測になる。
     real_text: Option<ShaperMeasure>,
+    /// [`Self::mistakes`] のうち、 もう stderr に出した数。
+    mistakes_shown: usize,
 }
 
 impl<A: DeclarativeApp> Harness<A> {
@@ -269,6 +271,7 @@ impl<A: DeclarativeApp> Harness<A> {
             width,
             height,
             real_text: None,
+            mistakes_shown: 0,
         }
     }
 
@@ -361,6 +364,12 @@ impl<A: DeclarativeApp> Harness<A> {
         // 「menu の行が押せるか」を試しに書けず、木を自分で組み直していた。
         crate::runtime_shared::absorb_overlay(&mut frame.build_result, frame.overlay_build);
         self.state.commit_build(frame.build_result);
+        // テストはふつうログの出し先を持たない。 stderr なら `cargo test` が溜めておき、
+        // **落ちたテストのぶんだけ**見せるので、「押したのに変わらない」の隣に理由が出る。
+        for mistake in &self.state.mistakes()[self.mistakes_shown..] {
+            eprintln!("sabitori: {mistake}");
+        }
+        self.mistakes_shown = self.state.mistakes().len();
         self.build()
     }
 
@@ -380,6 +389,23 @@ impl<A: DeclarativeApp> Harness<A> {
     /// 何が対象外かは [`sabitori_core::build::LayoutOverflow`] を参照。
     pub fn overflows(&self) -> &[sabitori_core::build::LayoutOverflow] {
         &self.build().overflows
+    }
+
+    /// **コンパイルは通るのに何も起きない書き間違い**。 空なら無い。
+    ///
+    /// - `.click(ctx, id, |x: &mut X| ..)` の `X` がアプリの型と違う — 押しても何も起きない
+    /// - 同じ id の要素が 2 つある — どれを押しても後に書いた方の処理が鳴る
+    ///
+    /// 押さなくても、 [`Self::frame`] で画面に出た時点で載る。 それまでに回した全フレームの
+    /// ぶんが溜まるので、 ひととおり操作した最後に 1 回見ればよい:
+    ///
+    /// ```ignore
+    /// assert!(h.mistakes().is_empty(), "{:#?}", h.mistakes());
+    /// ```
+    ///
+    /// 見つけるのは debug ビルドだけ (`cargo test --release` ではいつも空)。
+    pub fn mistakes(&self) -> &[String] {
+        self.state.mistakes()
     }
 
     /// アプリへの不変参照。 assert はここから。
@@ -974,8 +1000,8 @@ mod tests {
     impl DeclarativeApp for Counter {
         fn view(&self, _ctx: &sabitori_core::ViewContext) -> Element {
             div().flex_col().children([
-                div().id("a").w(Px(100.0)).h(Px(40.0)).on_click(|| {}),
-                div().id("b").w(Px(100.0)).h(Px(40.0)).on_click(|| {}),
+                div().id("a").w(Px(100.0)).h(Px(40.0)),
+                div().id("b").w(Px(100.0)).h(Px(40.0)),
             ])
         }
         fn on_click(&mut self, id: &str) {

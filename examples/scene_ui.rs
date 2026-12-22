@@ -47,7 +47,7 @@ impl DeclarativeApp for SceneUiApp {
         // A pointer-cursor, tooltip-bearing, spring-animated-hover chip.
         let chip = |id: &str, label: &str| {
             div()
-                .id(id)
+                .click(ctx, id, |app: &mut SceneUiApp| app.clicks += 1)
                 .cursor(Cursor::Pointer)
                 .tooltip(format!("“{label}” — cursor + tooltip are both live now"))
                 .bg(surface)
@@ -96,7 +96,7 @@ impl DeclarativeApp for SceneUiApp {
             ]);
 
         let open_btn = div()
-            .id("open-dialog")
+            .click(ctx, "open-dialog", |app: &mut SceneUiApp| app.modal_open = true)
             .cursor(Cursor::Pointer)
             .bg(primary)
             .rounded_px(9.0)
@@ -158,7 +158,7 @@ impl DeclarativeApp for SceneUiApp {
                     .font_size(13.0)
                     .color(Color::from_hex("#9aa5ce")),
                 div()
-                    .id("close-dialog")
+                    .click(ctx, "close-dialog", |app: &mut SceneUiApp| app.modal_open = false)
                     .cursor(Cursor::Pointer)
                     .bg(Color::from_hex("#7aa2f7"))
                     .rounded_px(8.0)
@@ -186,15 +186,6 @@ impl DeclarativeApp for SceneUiApp {
             Some("close-dialog".to_string())
         } else {
             None
-        }
-    }
-
-    fn on_click(&mut self, id: &str) {
-        match id {
-            "open-dialog" => self.modal_open = true,
-            "close-dialog" => self.modal_open = false,
-            _ if id.starts_with("tool-") => self.clicks += 1,
-            _ => {}
         }
     }
 

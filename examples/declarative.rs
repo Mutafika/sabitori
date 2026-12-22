@@ -1,5 +1,5 @@
 //! Declarative API demo — build UI with just div()/text()/button() builders.
-//! Now with hover detection and ID-based click events.
+//! What a click does is written on the element itself, with `.click(ctx, id, ..)`.
 
 use sabitori::*;
 
@@ -22,12 +22,12 @@ impl DeclarativeApp for MyApp {
         let success = Color::from_hex("#9ece6a");
         let warning = Color::from_hex("#e0af68");
 
-        let card = |id: &str, title_text: &str, title_color: Color, sub1: &str, sub2: &str| {
+        let card = |id: &'static str, title_text: &str, title_color: Color, sub1: &str, sub2: &str| {
             let is_hovered = ctx.hovered.as_deref() == Some(id);
             let card_bg = if is_hovered { surface_hover } else { surface };
 
             div()
-                .id(id)
+                .click(ctx, id, move |_: &mut MyApp| tracing::info!("Clicked: {id}"))
                 .w(Px(240.0)).h(Px(160.0))
                 .bg(card_bg)
                 .rounded_px(12.0)
@@ -96,23 +96,16 @@ impl DeclarativeApp for MyApp {
                                 .font_size(18.0)
                                 .color(text_c),
                             button("Click Me")
-                                .id("click-btn")
+                                .click(ctx, "click-btn", |app: &mut MyApp| app.clicks += 1)
                                 .accent(btn_bg),
                         ])
                 },
 
                 // Footer
-                text("Element → build_tree() → RenderList → GPU  |  Hover + Click via .id()")
+                text("Element → build_tree() → RenderList → GPU  |  .click(ctx, id, |app| ..)")
                     .font_size(11.0)
                     .color(Color::from_hex("#555568")),
             ])
-    }
-
-    fn on_click(&mut self, id: &str) {
-        match id {
-            "click-btn" => self.clicks += 1,
-            id => tracing::info!("Clicked: {id}"),
-        }
     }
 }
 

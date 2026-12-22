@@ -386,18 +386,18 @@ mod tests {
     fn a_tap_inside_a_focusable_field_wants_the_keyboard() {
         let field = || {
             div().w(Px(400.0)).h(Px(300.0)).id("pane").focusable().child(
-                div().w(Px(400.0)).h(Px(200.0)).id("grid").on_click(|| {}),
+                div().w(Px(400.0)).h(Px(200.0)).id("grid"),
             )
         };
         let b = build(&field());
         assert!(tap_wants_keyboard(&b, Point::new(10.0, 10.0)), "欄の中の子を押した");
         assert!(tap_wants_keyboard(&b, Point::new(10.0, 250.0)), "欄そのものを押した");
 
-        let b = build(&div().w(Px(400.0)).h(Px(300.0)).id("button").on_click(|| {}));
+        let b = build(&div().w(Px(400.0)).h(Px(300.0)).id("button"));
         assert!(!tap_wants_keyboard(&b, Point::new(10.0, 10.0)), "ただのボタン");
 
         let b = build(&div().w(Px(400.0)).h(Px(300.0)).child(field()).child(
-            div().w(Px(100.0)).h(Px(40.0)).id("menu-item").on_click(|| {}).overlay(),
+            div().w(Px(100.0)).h(Px(40.0)).id("menu-item").overlay(),
         ));
         assert!(!tap_wants_keyboard(&b, Point::new(10.0, 10.0)), "欄の上のメニュー");
     }
@@ -531,7 +531,7 @@ mod tests {
     /// overlay が無ければ何も動かさない。
     #[test]
     fn no_overlay_leaves_the_build_alone() {
-        let mut b = build(&div().child(div().w(Px(10.0)).h(Px(10.0)).on_click(|| {})));
+        let mut b = build(&div().child(div().id("box").w(Px(10.0)).h(Px(10.0))));
         let before: Vec<usize> = b.hit_regions.iter().map(|r| r.element_index).collect();
 
         absorb_overlay(&mut b, None);
@@ -543,7 +543,7 @@ mod tests {
     /// ホバーと cursor は独立に引く。 hoverable でない領域が cursor を主張して
     /// いれば、 ホバー対象にならなくても cursor は効く。
     ///
-    /// `on_click` だけを持つ要素は clickable だが hoverable ではないので、
+    /// id を付けずにつかめるだけにした要素は clickable だが hoverable ではないので、
     /// 両者が別経路であることがそのまま出る。
     #[test]
     fn cursor_is_resolved_independently_of_hover() {
@@ -551,7 +551,7 @@ mod tests {
             div()
                 .w(Px(100.0))
                 .h(Px(50.0))
-                .on_click(|| {})
+                .draggable("box")
                 .cursor(Cursor::Crosshair),
         );
         let b = build(&root);
