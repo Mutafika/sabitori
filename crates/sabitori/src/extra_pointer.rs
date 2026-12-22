@@ -141,6 +141,7 @@ impl ExtraPointer {
     /// 帯の色。順番は主窓と同じ (テーマの塗りは状態の見た目より先)。
     pub(crate) fn before_build(&mut self, root: &mut Element, theme: &AppTheme) {
         sabitori_core::element::resolve_theme_tints(root, theme);
+        sabitori_core::element::resolve_text_colors(root, theme);
         sabitori_core::element::apply_state_styles(root, &self.hovered, &self.pressed);
         scroll_sync::patch_scroll_offsets(root, &mut self.scroll_states);
         scroll_sync::paint_bar_state(root, self.bars.held(), self.bars.hover());

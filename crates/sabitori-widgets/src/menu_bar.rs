@@ -17,9 +17,11 @@
 //!   inside the overlay so the dropdown lines up with its label without
 //!   the widget ever knowing layout rects: both trees use identical
 //!   labels / fonts / paddings, so Taffy gives them identical x
-//!   positions. The replica labels carry the same ids as the real bar,
-//!   which is also what lets hover-to-switch work *through* the
-//!   backdrop.
+//!   positions. The replica labels sit on top of the backdrop, which is
+//!   also what lets hover-to-switch work *through* it. They have ids of
+//!   their own (an id names one element on screen), and
+//!   [`MenuBarState::handle_click`] / [`MenuBarState::handle_hover`]
+//!   read either id as the same menu.
 //!
 //! ## Wiring (DeclarativeApp)
 //!
@@ -142,11 +144,13 @@ impl MenuBarStyle {
 /// Backdrop id used by the overlay; clicking it closes the menu.
 const BACKDROP_ID: &str = "__menubar-backdrop";
 const LABEL_PREFIX: &str = "__menubar:";
+/// The invisible copy of a label inside the open overlay.
+const REPLICA_PREFIX: &str = "__menubar-over:";
 const ITEM_PREFIX: &str = "__menuitem:";
 
-/// Element id for a top-level menu label.
-fn label_id(menu: &MenuDef) -> String {
-    format!("{LABEL_PREFIX}{}", menu.id)
+/// The menu a label id stands for, whether it is the real label or its replica.
+fn menu_of_label(id: &str) -> Option<&str> {
+    id.strip_prefix(LABEL_PREFIX).or_else(|| id.strip_prefix(REPLICA_PREFIX))
 }
 
 /// Element id for a dropdown / submenu item.
@@ -191,7 +195,7 @@ impl MenuBarState {
     /// for ids unrelated to the menu bar.
     pub fn handle_click(&mut self, clicked_id: &str, menus: &[MenuDef]) -> Option<String> {
         // Top-level label → toggle.
-        if let Some(rest) = clicked_id.strip_prefix(LABEL_PREFIX) {
+        if let Some(rest) = menu_of_label(clicked_id) {
             let idx = menus.iter().position(|m| m.id == rest)?;
             if self.open == Some(idx) {
                 self.close();
@@ -255,7 +259,7 @@ impl MenuBarState {
         let Some(open_idx) = self.open else { return };
         let Some(id) = hovered_id else { return };
 
-        if let Some(rest) = id.strip_prefix(LABEL_PREFIX) {
+        if let Some(rest) = menu_of_label(id) {
             if let Some(idx) = menus.iter().position(|m| m.id == rest)
                 && idx != open_idx {
                     self.open = Some(idx);
@@ -365,19 +369,19 @@ impl MenuBarState {
         style: &MenuBarStyle,
         visible: bool,
     ) -> Element {
-        let id = label_id(menu);
+        let prefix = if visible { LABEL_PREFIX } else { REPLICA_PREFIX };
         let bg = if !visible {
             Color::TRANSPARENT
         } else if self.open == Some(idx) {
             style.label_open_bg
-        } else if hovered == Some(id.as_str()) {
+        } else if hovered.and_then(menu_of_label) == Some(menu.id.as_str()) {
             style.label_hover_bg
         } else {
             Color::TRANSPARENT
         };
         let fg = if visible { style.label_fg } else { Color::TRANSPARENT };
         div()
-            .id(&id)
+            .id(format!("{prefix}{}", menu.id))
             .role(Role::Button)
             .no_select()
             .label(&menu.label)

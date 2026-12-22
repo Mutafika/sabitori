@@ -1415,6 +1415,8 @@ pub(crate) struct AppState<A: DeclarativeApp> {
     keyboard_gate: crate::keyboard_gate::KeyboardGate,
     /// 親からはみ出した子を debug ビルドで知らせる (#95)。
     overflow_debug: crate::overflow_debug::OverflowDebug,
+    /// 何も起きない書き間違い (`.click` の型違い・id の重複) を debug ビルドで知らせる。
+    mistakes: crate::mistakes::MistakeLog,
     /// 実行時に積まれたフォントのうち、この窓が組版へ入れた本数 (#75 の 13)。
     fonts_applied: usize,
     /// 窓が見えていない (最小化 / 完全に覆われている)。`WindowEvent::Occluded`
@@ -3327,6 +3329,7 @@ impl<A: DeclarativeApp> AppState<A> {
             parked: false,
             keyboard_gate: Default::default(),
             overflow_debug: crate::overflow_debug::OverflowDebug::from_env(),
+            mistakes: Default::default(),
             fonts_applied: 0,
             occluded: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -3518,6 +3521,7 @@ impl<A: DeclarativeApp> AppState<A> {
             managed: Default::default(),
             actions: Default::default(),
             text_selection: self.selection_snapshot.clone(),
+            checks: crate::mistakes::MistakeLog::checks::<A>(),
         };
         // Build main UI tree.
         // `hot_reload::call` はホットリロードの境界 (feature off なら素の呼び出し)。
@@ -3531,9 +3535,10 @@ impl<A: DeclarativeApp> AppState<A> {
         self.presence_animator.update_presence(&root);
         self.presence_animator.apply(&mut root);
 
-        // `theme_tint` の hover / active にテーマの塗りを入れる。animator と
-        // 畳み込みがどちらも `background` を読むので、その前。
+        // `theme_tint` の hover / active にテーマの塗りを、色を書いていない文字に
+        // テーマの色を入れる。animator と畳み込みがどちらも読むので、その前。
         sabitori_core::element::resolve_theme_tints(&mut root, &ctx.theme);
+        sabitori_core::element::resolve_text_colors(&mut root, &ctx.theme);
 
         // Apply hover/active styles and spring transitions:
         // 1. Elements WITH transitions → use StyleAnimator (smooth spring)
@@ -3592,6 +3597,11 @@ impl<A: DeclarativeApp> AppState<A> {
         let ask_style = self.app.ask_dialog_style(&ctx);
         let ask_element = sabitori_widgets::ask_dialog(&ctx, ASK_DIALOG_ID, &self.ask_dialog, &ask_style);
 
+        // ドラッグの絵 (下) は見ない — つかんだ行をそのまま描き直すので、id が重なるのが普通。
+        let shown: Vec<&Element> =
+            [Some(&root), app_overlay.as_ref(), ask_element.as_ref()].into_iter().flatten().collect();
+        self.mistakes.note(&ctx.checks, &shown);
+
         // `view()` / `overlay_view()` の中でウィジェットが登録したものを引き取る。
         // 以後の入力配信・tick・フォーカス反映はランタイムが持つので、 アプリ側に
         // 書くことは何も無い (`sabitori_core::Managed` の doc を参照)。
@@ -3617,10 +3627,11 @@ impl<A: DeclarativeApp> AppState<A> {
         {
             self.ghost_build = if drag_ghost_element.is_some() {
                 self.app.drag_ghost(&ctx).map(|ghost| {
-                    let wrap = sabitori_core::div()
+                    let mut wrap = sabitori_core::div()
                         .w(sabitori_core::Dimension::Px(w))
                         .h(sabitori_core::Dimension::Px(h))
                         .child(ghost);
+                    sabitori_core::element::resolve_text_colors(&mut wrap, &ctx.theme);
                     (build_tree_measured(&wrap, w, h, measurer), ctx.mouse_x, ctx.mouse_y)
                 })
             } else {
@@ -3645,6 +3656,7 @@ impl<A: DeclarativeApp> AppState<A> {
                 .children(overlay_parts))
         };
         let overlay_build = overlay_element.map(|mut el| {
+            sabitori_core::element::resolve_text_colors(&mut el, &ctx.theme);
             // Overlay trees also participate in managed scroll: register their
             // `.scroll(id)` containers so wheel/touch routing (which consults
             // the merged build with overlay hits prepended) can scroll modal
@@ -3978,6 +3990,11 @@ impl<A: DeclarativeApp> AppState<A> {
             return field.handle_input(event);
         }
         false
+    }
+
+    /// 見つけた書き間違い ([`crate::testing::Harness::mistakes`])。
+    pub(crate) fn mistakes(&self) -> &[String] {
+        self.mistakes.found()
     }
 
     /// 打鍵が行き場を失ったテキスト欄の id。 テストから配線漏れを assert する
@@ -4908,14 +4925,20 @@ impl<A: DeclarativeApp> AppState<A> {
     }
 
     /// その点のいちばん手前の触れる要素が、押されると何かするもの (クリックの
-    /// 処理を持つ・つかんで動かせる) か。
+    /// 処理を持つ・ボタン・つかんで動かせる) か。
+    ///
+    /// ボタンを役割でも見るのは、id を `on_click` で受ける書き方では、処理を持つかどうかが
+    /// ランタイムから分からないため。
     fn control_at(&self, x: f32, y: f32) -> bool {
         let pt = sabitori_core::Point::new(x, y);
         self.last_build.as_ref().is_some_and(|b| {
             b.hit_regions
                 .iter()
                 .find(|r| r.is_interactive() && r.rect.contains(pt))
-                .is_some_and(|r| r.has_click_handler || r.drag_data.is_some())
+                .is_some_and(|r| {
+                    let button = r.role == Some(sabitori_core::element::Role::Button) && !r.disabled;
+                    r.has_click_handler || button || r.drag_data.is_some()
+                })
         })
     }
 
@@ -6289,10 +6312,12 @@ impl<A: DeclarativeApp> AppState<A> {
                 actions: Default::default(),
                 // 選択は主窓の文字だけが持つ。別窓の view からも読めるように同じものを渡す。
                 text_selection: self.selection_snapshot.clone(),
+                checks: crate::mistakes::MistakeLog::checks::<A>(),
             };
             let mut root = crate::hot_reload::call(|| self.app.view_for(&extra.key, &ctx));
             // 区分はその窓の幅で決める (#97)。
             sabitori_core::element::apply_size_rules(&mut root, w);
+            self.mistakes.note(&ctx.checks, &[&root]);
             // hover / active の見た目、管理スクロールの位置、帯の色 (主窓と同じ並び)。
             extra.pointer.before_build(&mut root, &ctx.theme);
             let built = build_tree_measured(&root, w, h, &measurer);
@@ -7643,7 +7668,7 @@ mod highlight_tests {
         state
     }
 
-    fn held(state: &mut AppState<TestApp>, secs: f32) {
+    fn held<A: DeclarativeApp>(state: &mut AppState<A>, secs: f32) {
         let mut t = 0.0;
         while t < secs {
             state.advance(0.1);
@@ -7735,22 +7760,38 @@ mod highlight_tests {
     }
 
     /// 選択のすぐ下に置いたアプリのメニューは、つまみの届く範囲に重なっても押せる。
+    /// アプリが実際に書く 2 通り (`.click` と、id を `on_click` で受ける `button()`) で確かめる。
     #[test]
     fn a_menu_button_next_to_a_handle_is_still_a_button() {
-        use sabitori_core::element::{div, Px};
-        let mut state = touch_state();
-        state.handle_touch(TouchPhase::Started, 1, 25.0, 8.0);
-        held(&mut state, 0.6);
-        state.handle_touch(TouchPhase::Ended, 1, 25.0, 8.0);
-        // 終わりのつまみ (40, 22) の真下 12px にボタン。
-        with_regions(
-            &mut state,
-            div().w(Px(400.0)).h(Px(300.0)).child(
-                div().id("mark").on_click(|| {}).absolute().pos(20.0, 28.0).w(Px(60.0)).h(Px(20.0)),
-            ),
-        );
-        assert!(state.grab_selection_handle(41.0, 34.0).is_none(), "ボタンの上はつまみにならない");
-        assert!(state.grab_selection_handle(41.0, 22.0).is_some(), "ボタンの外の丸はつかめる");
+        use sabitori_core::element::{button, div, Px};
+        struct Page(fn(&ViewContext) -> Element);
+        impl DeclarativeApp for Page {
+            fn view(&self, ctx: &ViewContext) -> Element {
+                // 終わりのつまみ (40, 22) の真下 12px。
+                let under = (self.0)(ctx).absolute().pos(20.0, 28.0).w(Px(60.0)).h(Px(20.0));
+                div().w(Px(400.0)).h(Px(300.0)).child(under)
+            }
+        }
+        let select_then_show = |under| {
+            let mut state = AppState::new(Page(under));
+            state.text_layouts = touch_state().text_layouts;
+            state.handle_touch(TouchPhase::Started, 1, 25.0, 8.0);
+            held(&mut state, 0.6);
+            state.handle_touch(TouchPhase::Ended, 1, 25.0, 8.0);
+            let frame = state.build_frame(400.0, 300.0, &crate::testing::StubMeasure);
+            state.commit_build(frame.build_result);
+            state
+        };
+        for (how, under) in [
+            (".click", (|ctx| div().click(ctx, "mark", |_: &mut Page| {})) as fn(&ViewContext) -> Element),
+            ("button()", |_| button("マーカー").id("mark")),
+        ] {
+            let state = select_then_show(under);
+            assert!(state.grab_selection_handle(41.0, 34.0).is_none(), "{how}: ボタンの上はつまみにならない");
+            assert!(state.grab_selection_handle(41.0, 22.0).is_some(), "{how}: ボタンの外の丸はつかめる");
+        }
+        // 押しても何もしない物の上なら、つまみが先。
+        assert!(select_then_show(|_| div().id("note")).grab_selection_handle(41.0, 34.0).is_some());
     }
 
     /// 指を離したら「上にある」は残らない。ホバーで出る物が見えないまま押せないように。
@@ -7758,7 +7799,7 @@ mod highlight_tests {
     fn lifting_the_finger_leaves_nothing_hovered() {
         use sabitori_core::element::{div, Px};
         let mut state = touch_state();
-        with_regions(&mut state, div().w(Px(400.0)).h(Px(300.0)).child(div().id("tab").on_click(|| {}).w(Px(100.0)).h(Px(30.0))));
+        with_regions(&mut state, div().w(Px(400.0)).h(Px(300.0)).child(div().id("tab").w(Px(100.0)).h(Px(30.0))));
         state.handle_touch(TouchPhase::Started, 1, 20.0, 10.0);
         state.handle_touch(TouchPhase::Moved, 1, 21.0, 10.0);
         assert_eq!(state.hovered_id.as_deref(), Some("tab"), "触れている間は上にある");
@@ -7848,7 +7889,7 @@ mod highlight_tests {
         state.last_build = Some(sabitori_core::build::build_tree(
             &div().w(Px(400.0)).h(Px(300.0)).child(
                 div().id("list").scroll("list").w(Px(400.0)).h(Px(300.0)).children([
-                    div().id("row").on_click(|| {}).draggable("row-1").w(Px(400.0)).h(Px(40.0)),
+                    div().id("row").draggable("row-1").w(Px(400.0)).h(Px(40.0)),
                     div().id("bin").droppable().absolute().pos(0.0, 200.0).w(Px(400.0)).h(Px(40.0)),
                 ]),
             ),
@@ -7900,7 +7941,7 @@ mod highlight_tests {
         use sabitori_core::element::{div, Px};
         let mut state = AppState::new(Menus { takes_long_press, ..Menus::default() });
         state.last_build = Some(sabitori_core::build::build_tree(
-            &div().w(Px(400.0)).h(Px(300.0)).child(div().id("btn").on_click(|| {}).w(Px(100.0)).h(Px(30.0))),
+            &div().w(Px(400.0)).h(Px(300.0)).child(div().id("btn").w(Px(100.0)).h(Px(30.0))),
             400.0,
             300.0,
         ));

@@ -949,10 +949,10 @@ impl TextInputInner {
 ///
 /// impl DeclarativeApp for App {
 ///     fn view(&self, ctx: &ViewContext) -> Element {
-///         text_input(ctx, "name", &self.name, &style)   // これで全部
-///     }
-///     fn on_click(&mut self, id: &str) {
-///         if id == "save" { println!("{}", self.name.text()); }
+///         div().flex_col().children([
+///             text_input(ctx, "name", &self.name, &style),   // 欄はこれで全部
+///             button("保存").click(ctx, "save", |app: &mut App| app.save(app.name.text())),
+///         ])
 ///     }
 /// }
 /// ```

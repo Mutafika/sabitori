@@ -4382,13 +4382,7 @@ mod tests {
                 g.modern = modern;
                 let mut h = Harness::new(g, 1000.0, 660.0);
                 h.frame();
-                // 同じ id が 2 つあると、 片方のホバーやばねの見た目がもう片方に移る。
-                let mut seen = std::collections::HashSet::new();
-                for region in &h.build().hit_regions {
-                    if let Some(id) = &region.id {
-                        assert!(seen.insert(id.clone()), "{name} (modern={modern}): id `{id}` が 2 つある");
-                    }
-                }
+                assert!(h.mistakes().is_empty(), "{name} (modern={modern}): {:#?}", h.mistakes());
             }
         }
     }

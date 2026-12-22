@@ -48,10 +48,10 @@ pub struct HitRegion {
     pub id: Option<String>,
     /// Whether this region has a click handler.
     pub clickable: bool,
-    /// `element.on_click` が実際に set されている (= app が click を消費するつもり)。
+    /// [`Element::click`] で処理を結んである (= 押すと動く)。
     /// `clickable` は id-bearing でも true になってしまうので、 「本物の click
     /// 対象 vs id 付きの単なる selectable な領域」 を区別するためのフラグ。
-    /// テキスト選択を始めるかどうかの判定で使う (handler 無しなら selection 優先)。
+    /// 指で選んだ範囲のつまみと重なったときに、 どちらを優先するかの判定で使う。
     pub has_click_handler: bool,
     /// Whether this region has a hover handler or hover_style.
     pub hoverable: bool,
@@ -808,7 +808,7 @@ fn emit_cell_grid(
 const OVERFLOW_EPSILON: f32 = 0.5;
 
 /// 経路の 1 段。`#id` か `種類[番号]` (文字なら先頭の数文字も添える)。
-fn path_segment(element: &Element, index: usize) -> String {
+pub fn path_segment(element: &Element, index: usize) -> String {
     if let Some(id) = element.id.as_deref() {
         return format!("#{id}");
     }
@@ -1897,12 +1897,8 @@ fn emit_commands_inner(
     //
     // グラデーションは `bg` と別に見る。`bg` はグラデーションの**開始色**でしか
     // ないので、「上が透明・下が不透明」のスクリム (動画や写真の上の文字の下に
-    // 敷く定番) は `bg.a == 0` で、ここで丸ごと落ちていた。0 は「グラデーション
-    // 無し」(rect.wgsl と同じ判定)。
-    let has_gradient = match style.gradient_kind {
-        GradientKind::None => style.gradient_angle.abs() > 0.001,
-        GradientKind::Linear | GradientKind::Radial { .. } => true,
-    } && style.gradient_end.a > 0.0;
+    // 敷く定番) は `bg.a == 0` で、ここで丸ごと落ちていた。
+    let has_gradient = has_gradient(style);
     let has_visual =
         bg.a > 0.0 || has_gradient || style.border_width > 0.0 || style.shadow.is_some();
     // 自分の字と子が見る地 (#165)。画像の上は場所ごとに色が違うので分からない。
@@ -2891,6 +2887,15 @@ fn dim_to_px(d: Dimension) -> f32 {
     }
 }
 
+/// 箱をグラデーションで塗るか。角度 0 は「グラデーション無し」(rect.wgsl と同じ判定)。
+pub(crate) fn has_gradient(style: &ElementStyle) -> bool {
+    let shaped = match style.gradient_kind {
+        GradientKind::None => style.gradient_angle.abs() > 0.001,
+        GradientKind::Linear | GradientKind::Radial { .. } => true,
+    };
+    shaped && style.gradient_end.a > 0.0
+}
+
 /// 子が見る地の色 ([`TextDraw::backdrop`]、#165)。親の地の上に自分の背景を重ねる。
 ///
 /// 不透明な背景ならその色。半透明なら親の地と混ぜる (GPU と同じく光の量で)。
@@ -2898,7 +2903,7 @@ fn dim_to_px(d: Dimension) -> f32 {
 /// 親の地が分からない半透明は、半分より濃ければ自分の色を地とみなす — 見えている
 /// 地の大半はこの色だから (透ける窓の地の色を壁紙の上に敷いた端末など)。薄い
 /// 半透明と、場所で色が変わるグラデーションは分からない (`None`)。
-fn backdrop_under(parent: Option<Color>, fill: Color, has_gradient: bool) -> Option<Color> {
+pub(crate) fn backdrop_under(parent: Option<Color>, fill: Color, has_gradient: bool) -> Option<Color> {
     if has_gradient {
         return None;
     }
@@ -4022,7 +4027,7 @@ mod tests {
             .w(Px(100.0))
             .h(Px(100.0))
             .bg(Color::WHITE)
-            .on_click(|| {});
+            .id("box");
 
         let result = build_tree(&root, 800.0, 600.0);
         assert_eq!(result.hit_regions.len(), 1);
@@ -4651,7 +4656,7 @@ mod a11y_tests {
     fn window_drag_makes_a_region_behind_its_children() {
         let root = div().w(Px(400.0)).h(Px(300.0)).child(
             div().window_drag().w(Px(400.0)).h(Px(38.0)).child(
-                div().id("tab").w(Px(100.0)).h(Px(38.0)).on_click(|| {}),
+                div().id("tab").w(Px(100.0)).h(Px(38.0)),
             ),
         );
         let b = build_tree(&root, 400.0, 300.0);
@@ -4725,8 +4730,7 @@ mod a11y_tests {
                 .w(Px(40.0))
                 .h(Px(40.0))
                 .role(Role::Button)
-                .label("閉じる")
-                .on_click(|| {}),
+                .label("閉じる"),
         );
         let b = build_tree(&root, 200.0, 100.0);
         let r = region(&b, "close");
