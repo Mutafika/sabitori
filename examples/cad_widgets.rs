@@ -278,7 +278,8 @@ impl DeclarativeApp for CadDemo {
                     vec![
                         self.numeric_row("高さ", "num-height", &self.wall_height, t),
                         self.numeric_row("厚さ", "num-thickness", &self.wall_thickness, t),
-                        checkbox("chk-grid", "グリッド表示", self.show_grid, t.text_primary, t.primary, t.border),
+                        checkbox("chk-grid", "グリッド表示", self.show_grid, t.text_primary, t.primary, t.border)
+                            .click(ctx, "chk-grid", |app: &mut CadDemo| app.show_grid = !app.show_grid),
                     ],
                 ),
                 collapsing_section(
@@ -422,13 +423,10 @@ impl DeclarativeApp for CadDemo {
         if self.route_numeric_click(id) {
             return;
         }
-        match id {
-            "chk-grid" => self.show_grid = !self.show_grid,
-            "sec-wall" | "sec-info" | "sec-meta" | "sec-color" | "sec-date"
-                if !self.open_sections.remove(id) => {
-                    self.open_sections.insert(id.to_string());
-                }
-            _ => {}
+        // Section headers: the id lives inside the widget, so it arrives here
+        // rather than in a `.click(..)`.
+        if id.starts_with("sec-") && !self.open_sections.remove(id) {
+            self.open_sections.insert(id.to_string());
         }
     }
 

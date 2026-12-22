@@ -330,6 +330,16 @@ struct DragState {
     created: std::time::Instant,
 }
 
+/// 押せる物の `.click(ctx, id, press(..))` に渡す。どこを押しても要る後始末をしてから
+/// `act` を走らせる。
+fn press(act: impl Fn(&mut FilerApp) + 'static) -> impl Fn(&mut FilerApp) + 'static {
+    move |app| {
+        app.drag = None; // 離しが届かなかったドラッグの残り
+        app.cancel_rename(); // 名前の変更中に外を押したら取り消す
+        act(app);
+    }
+}
+
 impl FilerApp {
     fn new() -> Self {
         let home = std::env::var("SABITORI_START_DIR").ok()
@@ -613,6 +623,47 @@ impl FilerApp {
         self.renaming = None;
     }
 
+    fn close_menu(&mut self) {
+        self.drag = None;
+        self.ctx_menu = None;
+    }
+
+    fn open_selected(&mut self) {
+        let Some((path, is_dir)) = self.selected_file().map(|f| (f.path.clone(), f.is_dir)) else { return };
+        if is_dir {
+            self.navigate_to(path);
+        } else {
+            let _ = std::process::Command::new("open").arg(&path).spawn();
+        }
+    }
+
+    fn open_in_new_window(&mut self) {
+        let Some(f) = self.selected_file() else { return };
+        let target = if f.is_dir { f.path.clone() } else { f.path.parent().unwrap_or(f.path.as_path()).to_path_buf() };
+        let exe = std::env::current_exe().unwrap_or_default();
+        let _ = std::process::Command::new(exe).env("SABITORI_START_DIR", &target).spawn();
+    }
+
+    fn select_all(&mut self) {
+        let tab = self.tab_mut();
+        tab.selected = tab.filtered.iter().copied().collect();
+    }
+
+    /// ファイルを押した: 1 打目で選び、そのままドラッグできるようにする。2 打目で開くのは
+    /// `on_double_click` — 回数は runtime が数える (#58)。
+    fn press_file(&mut self, fi: usize) {
+        if fi >= self.tab().filtered.len() { return; }
+        self.select_file(fi, self.last_shift.get(), self.last_cmd.get());
+        let (mx, my) = self.last_mouse.get();
+        self.drag = Some(DragState {
+            file_indices: self.tab().selected.iter().copied().collect(),
+            start_x: mx,
+            start_y: my,
+            active: false,
+            created: std::time::Instant::now(),
+        });
+    }
+
     // ── Context menu rendering ──
     fn context_menu(&self, ctx: &ViewContext) -> Element {
         let Some(ref menu) = self.ctx_menu else { return div(); };
@@ -624,13 +675,15 @@ impl FilerApp {
         let has_sel = !self.tab().selected.is_empty();
         let has_clip = !self.clipboard.is_empty();
 
-        let item = |id: &str, label: &str, shortcut: &str, enabled: bool| -> Element {
+        let item = |id: &str, label: &str, shortcut: &str, act: fn(&mut FilerApp)| -> Element {
             let hovered = ctx.hovered.as_deref() == Some(id);
-            let fg = if !enabled { text_sec.with_alpha(0.3) }
-                else if hovered { text_pri }
-                else { text_sec };
-            let bg = if hovered && enabled { c(t.hover_bg) } else { Color::TRANSPARENT };
-            div().id(if enabled { id } else { "" })
+            let fg = if hovered { text_pri } else { text_sec };
+            let bg = if hovered { c(t.hover_bg) } else { Color::TRANSPARENT };
+            div()
+                .click(ctx, id, move |app: &mut FilerApp| {
+                    app.close_menu();
+                    act(app);
+                })
                 .h(Px(28.0)).shrink(0.0).bg(bg).rounded_px(4.0)
                 .flex_row().items_center().justify_between().px_pad(Px(12.0))
                 .children([
@@ -645,25 +698,25 @@ impl FilerApp {
         let mut items: Vec<Element> = Vec::new();
 
         if menu.on_file && has_sel {
-            items.push(item("ctx-open", "Open", "\u{21a9}", true));
-            items.push(item("ctx-open-new", "Open in New Window", "\u{2318}N", true));
-            items.push(item("ctx-rename", "Rename", "Enter", true));
+            items.push(item("ctx-open", "Open", "\u{21a9}", FilerApp::open_selected));
+            items.push(item("ctx-open-new", "Open in New Window", "\u{2318}N", FilerApp::open_in_new_window));
+            items.push(item("ctx-rename", "Rename", "Enter", FilerApp::start_rename));
             items.push(sep());
-            items.push(item("ctx-copy", "Copy", "\u{2318}C", true));
-            items.push(item("ctx-cut", "Cut", "\u{2318}X", true));
+            items.push(item("ctx-copy", "Copy", "\u{2318}C", FilerApp::copy_selected));
+            items.push(item("ctx-cut", "Cut", "\u{2318}X", FilerApp::cut_selected));
             if has_clip {
-                items.push(item("ctx-paste", "Paste", "\u{2318}V", true));
+                items.push(item("ctx-paste", "Paste", "\u{2318}V", FilerApp::paste_files));
             }
             items.push(sep());
-            items.push(item("ctx-trash", "Move to Trash", "\u{2318}\u{232b}", true));
+            items.push(item("ctx-trash", "Move to Trash", "\u{2318}\u{232b}", FilerApp::trash_selected));
         } else {
             // Empty area
-            items.push(item("ctx-newfolder", "New Folder", "\u{2318}\u{21e7}N", true));
+            items.push(item("ctx-newfolder", "New Folder", "\u{2318}\u{21e7}N", FilerApp::new_folder));
             if has_clip {
-                items.push(item("ctx-paste", "Paste", "\u{2318}V", true));
+                items.push(item("ctx-paste", "Paste", "\u{2318}V", FilerApp::paste_files));
             }
             items.push(sep());
-            items.push(item("ctx-selectall", "Select All", "\u{2318}A", true));
+            items.push(item("ctx-selectall", "Select All", "\u{2318}A", FilerApp::select_all));
         }
 
         let menu_h = items.len() as f32 * 28.0 + 16.0;
@@ -675,7 +728,7 @@ impl FilerApp {
         // Backdrop: full viewport, transparent, captures clicks
         // Menu: positioned at click coordinates via padding
         div()
-            .id("ctx-backdrop")
+            .click(ctx, "ctx-backdrop", FilerApp::close_menu)
             .w(Px(ctx.width)).h(Px(ctx.height))
             .pt(Px(my)).pl(Px(mx))
             .children([
@@ -751,6 +804,15 @@ impl FilerApp {
         } else {
             let _ = std::fs::copy(src, target);
         }
+    }
+
+    /// The user pressed one of the conflict buttons.
+    fn choose(&mut self, choice: ConflictChoice) {
+        if let Some(modal) = &mut self.conflict_modal
+            && modal.apply_all.is_some() {
+                modal.apply_all = Some(choice);
+            }
+        self.resolve_conflict(choice);
     }
 
     fn resolve_conflict(&mut self, choice: ConflictChoice) {
@@ -892,7 +954,12 @@ impl FilerApp {
                 ]);
 
             theme_cards.push(
-                div().id(id).h(Px(64.0)).shrink(0.0)
+                div()
+                    .click(ctx, id, press(move |app| {
+                        app.theme_idx = i;
+                        app.bg_opacity = THEMES[i].bg_opacity;
+                    }))
+                    .h(Px(64.0)).shrink(0.0)
                     .bg(card_bg).rounded_px(8.0).border(1.0, card_border)
                     .flex_row().items_center().p_px(12.0).gap(12.0)
                     .children([
@@ -919,7 +986,7 @@ impl FilerApp {
                 text("Opacity").font_size(12.0).color(text_sec),
                 text(format!("{:.0}%", self.bg_opacity * 100.0)).font_size(12.0).color(primary),
             ]),
-            div().id("opacity-track").h(Px(24.0)).shrink(0.0)
+            div().click(ctx, "opacity-track", press(|app| app.opacity_dragging = true)).h(Px(24.0)).shrink(0.0)
                 .flex_row().items_center()
                 .children([
                     div().h(Px(4.0)).w(Px(thumb_x + 6.0)).shrink(0.0).bg(primary)
@@ -935,7 +1002,7 @@ impl FilerApp {
         div().w(Px(SETTINGS_W)).shrink(0.0).bg(surface).flex_col().children([
             div().h(Px(44.0)).shrink(0.0).flex_row().items_center().justify_between().px_pad(Px(16.0)).children([
                 text("Settings").font_size(14.0).color(text_pri).bold(),
-                div().id("settings-close").w(Px(28.0)).h(Px(28.0)).shrink(0.0)
+                div().click(ctx, "settings-close", press(|app| app.show_settings = false)).w(Px(28.0)).h(Px(28.0)).shrink(0.0)
                     .bg(if ctx.hovered.as_deref() == Some("settings-close") { c(t.hover_bg) } else { Color::TRANSPARENT })
                     .rounded_px(6.0).flex_row().items_center().justify_center()
                     .children([text("\u{2715}").font_size(14.0).color(text_sec)]),
@@ -976,9 +1043,9 @@ impl DeclarativeApp for FilerApp {
                 let conflict = &modal.conflicts[modal.current];
                 let remaining = modal.conflicts.len() - modal.current;
 
-                let btn = |id: &str, label: &str, bg_color: Color| -> Element {
+                let btn = |id: &str, label: &str, bg_color: Color, choice: ConflictChoice| -> Element {
                     let hovered = ctx.hovered.as_deref() == Some(id);
-                    div().id(id).h(Px(32.0)).shrink(0.0)
+                    div().click(ctx, id, move |app: &mut FilerApp| app.choose(choice)).h(Px(32.0)).shrink(0.0)
                         .bg(if hovered { bg_color.lighten(0.15) } else { bg_color })
                         .rounded_px(6.0)
                         .flex_row().items_center().justify_center()
@@ -1010,13 +1077,22 @@ impl DeclarativeApp for FilerApp {
                         } else { div() },
                         // Buttons
                         div().flex_row().gap(8.0).justify_end().children([
-                            btn("conflict-skip", "Skip", c("#555555")),
-                            btn("conflict-keep", "Keep Both", c("#3b7dd8")),
-                            btn("conflict-replace", "Replace", c("#d94040")),
+                            btn("conflict-skip", "Skip", c("#555555"), ConflictChoice::Skip),
+                            btn("conflict-keep", "Keep Both", c("#3b7dd8"), ConflictChoice::KeepBoth),
+                            btn("conflict-replace", "Replace", c("#d94040"), ConflictChoice::Replace),
                         ]),
                         // Apply to all checkbox
                         if remaining > 1 {
-                            div().id("conflict-apply-all")
+                            div()
+                                .click(ctx, "conflict-apply-all", |app: &mut FilerApp| {
+                                    if let Some(modal) = &mut app.conflict_modal {
+                                        // Toggle. The next button pressed sets the actual choice.
+                                        modal.apply_all = match modal.apply_all {
+                                            Some(_) => None,
+                                            None => Some(ConflictChoice::Skip),
+                                        };
+                                    }
+                                })
                                 .flex_row().items_center().gap(6.0)
                                 .children([
                                     div().w(Px(14.0)).h(Px(14.0)).shrink(0.0)
@@ -1035,7 +1111,8 @@ impl DeclarativeApp for FilerApp {
                     ]);
 
                 return Some(
-                    div().id("conflict-backdrop")
+                    div()
+                        .click(ctx, "conflict-backdrop", |app: &mut FilerApp| app.conflict_modal = None)
                         .w(Px(ctx.width)).h(Px(ctx.height))
                         .bg(Color::new(0.0, 0.0, 0.0, 0.5))
                         .flex_col().items_center().justify_center()
@@ -1260,7 +1337,9 @@ impl DeclarativeApp for FilerApp {
         let zoom_hovered = ctx.hovered.as_deref() == Some("win-zoom");
 
         let header = div()
-            .id("title-bar")
+            .click(ctx, "title-bar", |app: &mut FilerApp| {
+                if let Some(w) = &app.window { let _ = w.drag_window(); }
+            })
             // 押した瞬間に窓をつかむ (`drag_window`)。文字を選べると、クリックが
             // 離すまで待たされて窓が動かない (#111)。
             .no_select()
@@ -1269,13 +1348,21 @@ impl DeclarativeApp for FilerApp {
                 div().flex_1().flex_row().items_center().px_pad(Px(14.0)).children([
                     // Traffic lights
                     div().flex_row().items_center().gap(8.0).shrink(0.0).children([
-                        div().id("win-close").w(Px(12.0)).h(Px(12.0)).shrink(0.0)
+                        div().click(ctx, "win-close", |_: &mut FilerApp| std::process::exit(0)).w(Px(12.0)).h(Px(12.0)).shrink(0.0)
                             .bg(if close_hovered { Color::from_hex("#ff5f57") } else { Color::from_hex("#ff5f5760") })
                             .rounded_px(6.0),
-                        div().id("win-mini").w(Px(12.0)).h(Px(12.0)).shrink(0.0)
+                        div()
+                            .click(ctx, "win-mini", |app: &mut FilerApp| {
+                                if let Some(w) = &app.window { w.set_minimized(true); }
+                            })
+                            .w(Px(12.0)).h(Px(12.0)).shrink(0.0)
                             .bg(if mini_hovered { Color::from_hex("#febc2e") } else { Color::from_hex("#febc2e60") })
                             .rounded_px(6.0),
-                        div().id("win-zoom").w(Px(12.0)).h(Px(12.0)).shrink(0.0)
+                        div()
+                            .click(ctx, "win-zoom", |app: &mut FilerApp| {
+                                if let Some(w) = &app.window { w.set_maximized(!w.is_maximized()); }
+                            })
+                            .w(Px(12.0)).h(Px(12.0)).shrink(0.0)
                             .bg(if zoom_hovered { Color::from_hex("#28c840") } else { Color::from_hex("#28c84060") })
                             .rounded_px(6.0),
                     ]),
@@ -1293,12 +1380,13 @@ impl DeclarativeApp for FilerApp {
         let can_back = tab.history_pos > 0;
         let can_fwd = tab.history_pos + 1 < tab.history.len();
 
-        let nav_btn = |id: &str, label: &str, enabled: bool| -> Element {
+        let nav_btn = |id: &str, label: &str, enabled: bool, act: fn(&mut FilerApp)| -> Element {
             let hovered = ctx.hovered.as_deref() == Some(id);
             let fg = if !enabled { text_sec.with_alpha(0.2) }
                 else if hovered { text_pri }
                 else { text_sec };
-            div().id(if enabled { id } else { "" })
+            let btn = if enabled { div().click(ctx, id, press(act)) } else { div() };
+            btn
                 .w(Px(24.0)).h(Px(22.0)).shrink(0.0)
                 .bg(if hovered && enabled { c(t.hover_bg) } else { Color::TRANSPARENT })
                 .rounded_px(5.0)
@@ -1338,15 +1426,16 @@ impl DeclarativeApp for FilerApp {
                 }
                 v
             };
-            for (i, (name, _)) in components.iter().enumerate() {
+            for (i, (name, path)) in components.iter().enumerate() {
                 if i > 0 {
                     crumbs.push(text("/").font_size(11.0).color(text_sec.with_alpha(0.3)));
                 }
                 let crumb_id = format!("crumb-{i}");
                 let is_last = i == components.len() - 1;
                 let is_hovered = ctx.hovered.as_deref() == Some(crumb_id.as_str());
+                let target = path.clone();
                 crumbs.push(
-                    div().id(crumb_id).shrink(0.0).px_pad(Px(3.0)).h(Px(20.0))
+                    div().click(ctx, crumb_id, press(move |app| app.navigate_to(target.clone()))).shrink(0.0).px_pad(Px(3.0)).h(Px(20.0))
                         .bg(if is_hovered { c(t.hover_bg) } else { Color::TRANSPARENT })
                         .rounded_px(4.0)
                         .flex_row().items_center()
@@ -1361,18 +1450,24 @@ impl DeclarativeApp for FilerApp {
         };
 
         // Segmented view mode
-        let seg = |id: &str, label: &str, active: bool| -> Element {
+        let seg = |id: &str, label: &str, mode: ViewMode| -> Element {
             let hovered = ctx.hovered.as_deref() == Some(id);
-            div().id(id).h(Px(22.0)).shrink(0.0).px_pad(Px(8.0))
+            let active = self.view_mode == mode;
+            div()
+                .click(ctx, id, press(move |app| {
+                    app.view_mode = mode;
+                    app.update_grid_scroll();
+                }))
+                .h(Px(22.0)).shrink(0.0).px_pad(Px(8.0))
                 .bg(if active { primary } else if hovered { c(t.hover_bg) } else { Color::TRANSPARENT })
                 .rounded_px(5.0)
                 .flex_row().items_center().justify_center()
                 .children([text(label).font_size(10.0).color(if active { Color::WHITE } else { text_sec })])
         };
         // Text toggles
-        let txt_btn = |id: &str, label: &str, active: bool| -> Element {
+        let txt_btn = |id: &str, label: &str, active: bool, act: fn(&mut FilerApp)| -> Element {
             let hovered = ctx.hovered.as_deref() == Some(id);
-            div().id(id).h(Px(22.0)).shrink(0.0).px_pad(Px(4.0))
+            div().click(ctx, id, press(act)).h(Px(22.0)).shrink(0.0).px_pad(Px(4.0))
                 .flex_row().items_center()
                 .children([text(label).font_size(10.0)
                     .color(if active { primary } else if hovered { text_pri } else { text_sec.with_alpha(0.5) })])
@@ -1380,16 +1475,22 @@ impl DeclarativeApp for FilerApp {
 
         let toolbar = div().h(Px(TOOLBAR_H)).shrink(0.0).bg(elevated).flex_col().children([
             div().flex_1().flex_row().items_center().px_pad(Px(12.0)).gap(6.0).children([
-                nav_btn("nav-back", "<", can_back),
-                nav_btn("nav-fwd", ">", can_fwd),
+                nav_btn("nav-back", "<", can_back, FilerApp::go_back),
+                nav_btn("nav-fwd", ">", can_fwd, FilerApp::go_forward),
                 breadcrumb,
                 div().flex_row().h(Px(22.0)).shrink(0.0).bg(c(t.border).with_alpha(0.3)).rounded_px(5.0).children([
-                    seg("view-list", "List", self.view_mode == ViewMode::List),
-                    seg("view-grid", "Grid", self.view_mode == ViewMode::Grid),
+                    seg("view-list", "List", ViewMode::List),
+                    seg("view-grid", "Grid", ViewMode::Grid),
                 ]),
-                txt_btn("toggle-hidden", ".*", self.show_hidden),
-                txt_btn("search-btn", "Find", self.search_active),
-                txt_btn("settings-btn", "Set", self.show_settings),
+                txt_btn("toggle-hidden", ".*", self.show_hidden, |app| {
+                    app.show_hidden = !app.show_hidden;
+                    app.refresh_all_tabs();
+                }),
+                txt_btn("search-btn", "Find", self.search_active, |app| {
+                    app.search_active = !app.search_active;
+                    if !app.search_active { app.search_query.clear(); app.tab_mut().apply_filter(""); }
+                }),
+                txt_btn("settings-btn", "Set", self.show_settings, |app| app.show_settings = !app.show_settings),
             ]),
             div().h(Px(1.0)).shrink(0.0).bg(c(t.border)),
         ]);
@@ -1405,13 +1506,15 @@ impl DeclarativeApp for FilerApp {
                 let close_hovered = ctx.hovered.as_deref() == Some(close_id.as_str());
                 let tab_bg = if is_active { elevated } else if is_hovered { c(t.hover_bg) } else { Color::TRANSPARENT };
                 tab_items.push(
-                    div().id(id).h(Px(28.0)).shrink(0.0)
+                    div()
+                        .click(ctx, id, press(move |app| if i < app.tabs.len() { app.active_tab = i }))
+                        .h(Px(28.0)).shrink(0.0)
                         .bg(tab_bg).rounded_px(6.0)
                         .flex_row().items_center().px_pad(Px(10.0)).gap(6.0)
                         .children([
                             text(t_tab.display_name()).font_size(11.0)
                                 .color(if is_active { text_pri } else { text_sec }),
-                            div().id(close_id).w(Px(16.0)).h(Px(16.0)).shrink(0.0)
+                            div().click(ctx, close_id, press(move |app| app.close_tab(i))).w(Px(16.0)).h(Px(16.0)).shrink(0.0)
                                 .bg(if close_hovered { c(t.hover_bg) } else { Color::TRANSPARENT })
                                 .rounded_px(4.0).flex_row().items_center().justify_center()
                                 .children([text("\u{2715}").font_size(9.0).color(text_sec)]),
@@ -1420,7 +1523,7 @@ impl DeclarativeApp for FilerApp {
             }
             // "+" button
             tab_items.push(
-                div().id("tab-new").w(Px(24.0)).h(Px(24.0)).shrink(0.0)
+                div().click(ctx, "tab-new", press(FilerApp::new_tab)).w(Px(24.0)).h(Px(24.0)).shrink(0.0)
                     .bg(if ctx.hovered.as_deref() == Some("tab-new") { c(t.hover_bg) } else { Color::TRANSPARENT })
                     .rounded_px(6.0).flex_row().items_center().justify_center()
                     .children([text("+").font_size(14.0).color(text_sec)]),
@@ -1447,8 +1550,9 @@ impl DeclarativeApp for FilerApp {
             let row_bg = if is_active { primary.with_alpha(0.9) } else if is_hovered { c(t.hover_bg) } else { Color::TRANSPARENT };
             let label_color = if is_active { text_pri } else if is_hovered { text_pri.with_alpha(0.9) } else { text_sec };
 
+            let target = path.clone();
             sidebar_items.push(
-                div().id(id).h(Px(26.0)).shrink(0.0)
+                div().click(ctx, id, press(move |app| app.navigate_to(target.clone()))).h(Px(26.0)).shrink(0.0)
                     .bg(row_bg).rounded_px(6.0)
                     .flex_row().items_center().px_pad(Px(8.0)).gap(6.0)
                     .children([
@@ -1472,7 +1576,7 @@ impl DeclarativeApp for FilerApp {
 
         // Sidebar drag handle
         let divider_hovered = ctx.hovered.as_deref() == Some("sidebar-drag");
-        let divider = div().id("sidebar-drag").w(Px(5.0)).shrink(0.0)
+        let divider = div().click(ctx, "sidebar-drag", press(|app| app.sidebar_dragging = true)).w(Px(5.0)).shrink(0.0)
             .bg(if divider_hovered || self.sidebar_dragging { primary.with_alpha(0.4) } else { c(t.border) })
             .flex_row().items_center().justify_center();
 
@@ -1505,15 +1609,15 @@ impl DeclarativeApp for FilerApp {
             let sm = self.sort_indicator(SortBy::Modified);
             let col_header = div().h(Px(COL_HEADER_H)).shrink(0.0).bg(elevated).flex_col().children([
                 div().flex_1().flex_row().items_center().px_pad(Px(12.0)).children([
-                    div().id("sort-name").flex_1().flex_row().items_center().children([
+                    div().click(ctx, "sort-name", press(|app| app.toggle_sort(SortBy::Name))).flex_1().flex_row().items_center().children([
                         text(format!("Name{sn}")).font_size(12.0)
                             .color(if self.sort_by == SortBy::Name { primary } else { text_sec }),
                     ]),
-                    div().id("sort-size").w(Px(80.0)).shrink(0.0).flex_row().items_center().children([
+                    div().click(ctx, "sort-size", press(|app| app.toggle_sort(SortBy::Size))).w(Px(80.0)).shrink(0.0).flex_row().items_center().children([
                         text(format!("Size{ss}")).font_size(12.0)
                             .color(if self.sort_by == SortBy::Size { primary } else { text_sec }),
                     ]),
-                    div().id("sort-mod").w(Px(130.0)).shrink(0.0).flex_row().items_center().children([
+                    div().click(ctx, "sort-mod", press(|app| app.toggle_sort(SortBy::Modified))).w(Px(130.0)).shrink(0.0).flex_row().items_center().children([
                         text(format!("Modified{sm}")).font_size(12.0)
                             .color(if self.sort_by == SortBy::Modified { primary } else { text_sec }),
                     ]),
@@ -1562,7 +1666,7 @@ impl DeclarativeApp for FilerApp {
                 let size_str = if file.is_dir { "\u{2014}".to_string() } else { file_browser::format_size(file.size) };
                 let mod_str = file_browser::format_modified(file.modified);
 
-                let mut row = div().id(id).h(Px(ROW_H)).shrink(0.0)
+                let mut row = div().click(ctx, id, press(move |app| app.press_file(fi))).h(Px(ROW_H)).shrink(0.0)
                     .bg(row_bg).rounded_px(6.0).mx(Px(4.0))
                     .border(if is_drop_target { 1.0 } else { 0.0 }, row_border);
                 if let Some(s) = row_shadow { row = row.shadow(s); }
@@ -1593,8 +1697,8 @@ impl DeclarativeApp for FilerApp {
                 col_header,
                 div().flex_1().flex_row().children([
                     // ここが唯一のスクロール宣言。 ホイールも慣性も位置の保持も
-                    // ランタイムが持つ。
-                    div().scroll(FILE_SCROLL_ID).flex_1().flex_col().children(rows),
+                    // ランタイムが持つ。 空いた所を押したら、 後始末だけする。
+                    div().scroll(FILE_SCROLL_ID).click(ctx, FILE_SCROLL_ID, press(|_| {})).flex_1().flex_col().children(rows),
                     scrollbar_for(content_h),
                 ]),
             ])
@@ -1643,7 +1747,7 @@ impl DeclarativeApp for FilerApp {
 
                     let dn = if file.name.len() > 12 { format!("{}...", &file.name[..9]) } else { file.name.clone() };
                     items.push(
-                        div().id(id).w(Px(GW)).h(Px(GH)).shrink(0.0)
+                        div().click(ctx, id, press(move |app| app.press_file(fi))).w(Px(GW)).h(Px(GH)).shrink(0.0)
                             .bg(card_bg).rounded_px(8.0)
                             .flex_col().items_center().justify_center().gap(4.0)
                             .children([large_icon, text(&dn).font_size(10.0).color(name_color)]),
@@ -1666,7 +1770,7 @@ impl DeclarativeApp for FilerApp {
 
             div().flex_1().flex_col().bg(bg).children([
                 div().flex_1().flex_row().children([
-                    div().scroll(FILE_SCROLL_ID).flex_1().flex_col().pt(Px(GP)).gap(GG).children(rows),
+                    div().scroll(FILE_SCROLL_ID).click(ctx, FILE_SCROLL_ID, press(|_| {})).flex_1().flex_col().pt(Px(GP)).gap(GG).children(rows),
                     scrollbar_for(content_h),
                 ]),
             ])
@@ -1699,219 +1803,6 @@ impl DeclarativeApp for FilerApp {
             .flex_col().children(main_children)
     }
 
-    fn on_click(&mut self, id: &str) {
-        // Window controls
-        if id == "win-close" {
-            std::process::exit(0);
-        }
-        if id == "win-mini" {
-            if let Some(ref w) = self.window { w.set_minimized(true); }
-            return;
-        }
-        if id == "win-zoom" {
-            if let Some(ref w) = self.window {
-                w.set_maximized(!w.is_maximized());
-            }
-            return;
-        }
-        if id == "title-bar" {
-            if let Some(ref w) = self.window { let _ = w.drag_window(); }
-            return;
-        }
-
-        // Clear any stale drag state on new click
-        self.drag = None;
-
-        // Conflict modal
-        if self.conflict_modal.is_some() {
-            match id {
-                "conflict-replace" => {
-                    let apply_all = self.conflict_modal.as_ref().and_then(|m| m.apply_all);
-                    if apply_all.is_some()
-                        && let Some(ref mut m) = self.conflict_modal { m.apply_all = Some(ConflictChoice::Replace); }
-                    self.resolve_conflict(ConflictChoice::Replace);
-                }
-                "conflict-keep" => {
-                    let apply_all = self.conflict_modal.as_ref().and_then(|m| m.apply_all);
-                    if apply_all.is_some()
-                        && let Some(ref mut m) = self.conflict_modal { m.apply_all = Some(ConflictChoice::KeepBoth); }
-                    self.resolve_conflict(ConflictChoice::KeepBoth);
-                }
-                "conflict-skip" => {
-                    let apply_all = self.conflict_modal.as_ref().and_then(|m| m.apply_all);
-                    if apply_all.is_some()
-                        && let Some(ref mut m) = self.conflict_modal { m.apply_all = Some(ConflictChoice::Skip); }
-                    self.resolve_conflict(ConflictChoice::Skip);
-                }
-                "conflict-apply-all" => {
-                    if let Some(ref mut modal) = self.conflict_modal {
-                        // Toggle: if already set, clear it. If not, pre-set to Skip (any next click sets the actual choice)
-                        modal.apply_all = if modal.apply_all.is_some() { None } else { Some(ConflictChoice::Skip) };
-                    }
-                }
-                "conflict-backdrop" => { self.conflict_modal = None; } // dismiss
-                _ => {}
-            }
-            return;
-        }
-
-        // Context menu actions
-        if self.ctx_menu.is_some() {
-            self.ctx_menu = None;
-            match id {
-                "ctx-open" => {
-                    if let Some(f) = self.selected_file() {
-                        if f.is_dir {
-                            let p = f.path.clone(); self.navigate_to(p);
-                        } else {
-                            let _ = std::process::Command::new("open").arg(&f.path).spawn();
-                        }
-                    }
-                }
-                "ctx-open-new" => {
-                    if let Some(f) = self.selected_file() {
-                        let target = if f.is_dir { f.path.clone() } else { f.path.parent().unwrap_or(f.path.as_path()).to_path_buf() };
-                        let exe = std::env::current_exe().unwrap_or_default();
-                        let _ = std::process::Command::new(exe)
-                            .env("SABITORI_START_DIR", &target)
-                            .spawn();
-                    }
-                }
-                "ctx-copy" => self.copy_selected(),
-                "ctx-cut" => self.cut_selected(),
-                "ctx-paste" => self.paste_files(),
-                "ctx-trash" => self.trash_selected(),
-                "ctx-rename" => self.start_rename(),
-                "ctx-newfolder" => self.new_folder(),
-                "ctx-selectall" => {
-                    let tab = self.tab_mut();
-                    tab.selected = tab.filtered.iter().copied().collect();
-                }
-                _ => {} // backdrop or unknown → just close
-            }
-            return;
-        }
-
-        // Rename mode
-        if self.renaming.is_some() {
-            // Clicking outside cancels rename
-            self.cancel_rename();
-        }
-
-        let shift = self.last_shift.get();
-        let cmd = self.last_cmd.get();
-
-        // Settings
-        if id == "settings-btn" { self.show_settings = !self.show_settings; return; }
-        if id == "settings-close" { self.show_settings = false; return; }
-        if id == "opacity-track" { self.opacity_dragging = true; return; }
-
-        // View mode / hidden / search
-        if id == "view-list" { self.view_mode = ViewMode::List; self.update_grid_scroll(); return; }
-        if id == "view-grid" { self.view_mode = ViewMode::Grid; self.update_grid_scroll(); return; }
-        if id == "toggle-hidden" {
-            self.show_hidden = !self.show_hidden;
-            self.refresh_all_tabs();
-            return;
-        }
-        if id == "search-btn" {
-            self.search_active = !self.search_active;
-            if !self.search_active { self.search_query.clear(); self.tab_mut().apply_filter(""); }
-            return;
-        }
-
-        // Sidebar drag
-        if id == "sidebar-drag" { self.sidebar_dragging = true; return; }
-
-        // Sort
-        if id == "sort-name" { self.toggle_sort(SortBy::Name); return; }
-        if id == "sort-size" { self.toggle_sort(SortBy::Size); return; }
-        if id == "sort-mod" { self.toggle_sort(SortBy::Modified); return; }
-
-        // Tabs
-        if id == "tab-new" { self.new_tab(); return; }
-        if let Some(idx_str) = id.strip_prefix("tab-close-") {
-            if let Ok(idx) = idx_str.parse::<usize>() { self.close_tab(idx); }
-            return;
-        }
-        if let Some(idx_str) = id.strip_prefix("tab-") {
-            if let Ok(idx) = idx_str.parse::<usize>()
-                && idx < self.tabs.len() { self.active_tab = idx; }
-            return;
-        }
-
-        // Theme
-        if let Some(idx_str) = id.strip_prefix("theme-") {
-            if let Ok(idx) = idx_str.parse::<usize>()
-                && idx < THEMES.len() { self.theme_idx = idx; self.bg_opacity = THEMES[idx].bg_opacity; }
-            return;
-        }
-
-        // Back/Forward
-        if id == "nav-back" { self.go_back(); return; }
-        if id == "nav-fwd" { self.go_forward(); return; }
-
-        // Breadcrumb navigation
-        if let Some(idx_str) = id.strip_prefix("crumb-") {
-            if let Ok(idx) = idx_str.parse::<usize>() {
-                let tab = self.tab();
-                let home = file_browser::home_dir();
-                let path = &tab.path;
-                let components: Vec<PathBuf> = if let Ok(rel) = path.strip_prefix(&home) {
-                    let mut v = vec![home.clone()];
-                    let mut acc = home.clone();
-                    for comp in rel.components() {
-                        acc = acc.join(comp);
-                        v.push(acc.clone());
-                    }
-                    v
-                } else {
-                    let mut v = vec![PathBuf::from("/")];
-                    let mut acc = PathBuf::from("/");
-                    for comp in path.components().skip(1) {
-                        acc = acc.join(comp);
-                        v.push(acc.clone());
-                    }
-                    v
-                };
-                if let Some(target) = components.get(idx) {
-                    let p = target.clone();
-                    self.navigate_to(p);
-                }
-            }
-            return;
-        }
-
-        // Sidebar bookmarks
-        if let Some(idx_str) = id.strip_prefix("sb-") {
-            if let Ok(idx) = idx_str.parse::<usize>()
-                && let Some((_, path)) = self.bookmarks.get(idx) {
-                    let p = path.clone(); self.navigate_to(p);
-                }
-            return;
-        }
-
-        // Files
-        if let Some(idx_str) = id.strip_prefix("f-")
-            && let Ok(fi) = idx_str.parse::<usize>() {
-                if fi >= self.tab().filtered.len() { return; }
-                // 1 打目で選択 (と drag の起点)。 2 打目で開くのは `on_double_click` —
-                // 回数は runtime が数える (#58)。 以前はここで `Instant` を持って
-                // 自前で数えていた。
-                self.select_file(fi, shift, cmd);
-                // Start potential drag from click position
-                let (mx, my) = self.last_mouse.get();
-                let indices: Vec<usize> = self.tab().selected.iter().copied().collect();
-                self.drag = Some(DragState {
-                    file_indices: indices,
-                    start_x: mx,
-                    start_y: my,
-                    active: false,
-                    created: std::time::Instant::now(),
-                });
-            }
-    }
-
     /// ファイル行のダブルクリック: フォルダなら入る、 ファイルなら開く。
     /// ⇧ / ⌘ で選択を広げている最中は開かない (2 打目も選択の操作)。
     fn on_double_click(&mut self, id: &str, _x: f32, _y: f32) {
@@ -1923,7 +1814,7 @@ impl DeclarativeApp for FilerApp {
         };
         let Some(&real_idx) = self.tab().filtered.get(fi) else { return };
         let file = self.tab().files.get(real_idx).cloned();
-        // 2 打目の on_click が置いた drag の起点は要らない (開く方が勝つ)。
+        // 2 打目の `press_file` が置いた drag の起点は要らない (開く方が勝つ)。
         self.drag = None;
         if let Some(file) = file {
             if file.is_dir {
@@ -2057,8 +1948,9 @@ impl DeclarativeApp for FilerApp {
     fn on_navigate_forward(&mut self) { self.go_forward(); }
 
     fn on_input(&mut self, event: &InputEvent) -> bool {
-        // Close context menu on any key
-        if self.ctx_menu.is_some() {
+        // Close context menu on any key. Pointer events come through here too, and
+        // releasing the right button must not close the menu it just opened.
+        if self.ctx_menu.is_some() && matches!(event, InputEvent::KeyInput { pressed: true, .. }) {
             self.ctx_menu = None;
             return true;
         }

@@ -286,9 +286,9 @@ fn live_badge(t: f32, fps: f32) -> Element {
             text(format!("{fps:.0} FPS")).mono().font_size(10.5).font_weight(600).letter_spacing(1.0).color(hex(TEXT_MID)),
         ])
 }
-fn cta_primary(id: &str, label: &str) -> Element {
+fn cta_primary(ctx: &ViewContext, id: &str, label: &str, act: fn(&mut Home)) -> Element {
     div()
-        .id(id)
+        .click(ctx, id, act)
         .cursor(Cursor::Pointer)
         .flex_row()
         .items_center()
@@ -302,9 +302,9 @@ fn cta_primary(id: &str, label: &str) -> Element {
         .spring_transition(260.0, 22.0)
         .children([text(label).font_size(14.5).font_weight(600).letter_spacing(0.3).color(hex("#0b0d16"))])
 }
-fn cta_ghost(id: &str, label: &str) -> Element {
+fn cta_ghost(ctx: &ViewContext, id: &str, label: &str, act: fn(&mut Home)) -> Element {
     div()
-        .id(id)
+        .click(ctx, id, act)
         .cursor(Cursor::Pointer)
         .flex_row()
         .items_center()
@@ -320,7 +320,7 @@ fn cta_ghost(id: &str, label: &str) -> Element {
 }
 
 // ── Nav bar with a spring-driven active underline ─────────────────────────
-fn nav_bar(cw: f32, cur: usize, prev: usize, trans: f32, accent: Color, t: f32, fps: f32) -> Element {
+fn nav_bar(ctx: &ViewContext, cw: f32, cur: usize, prev: usize, trans: f32, accent: Color, t: f32, fps: f32) -> Element {
     let n = TABS.len();
     let tabw = 84.0;
     let gap = 6.0;
@@ -340,7 +340,7 @@ fn nav_bar(cw: f32, cur: usize, prev: usize, trans: f32, accent: Color, t: f32, 
         .map(|i| {
             let active = i == cur;
             div()
-                .id(format!("nav-{i}"))
+                .click(ctx, format!("nav-{i}"), move |app: &mut Home| app.goto(i))
                 .cursor(Cursor::Pointer)
                 .w(Px(tabw))
                 .h(Px(30.0))
@@ -381,7 +381,7 @@ fn stat(num: &str, label: &str, col: Color) -> Element {
     ])
 }
 
-fn home(accent: Color, t: f32, fps: f32) -> Element {
+fn home(ctx: &ViewContext, accent: Color, t: f32, fps: f32) -> Element {
     // Cycle the second headline line, fading out/in at each swap.
     let period = 3.2;
     let ph = (t / period).rem_euclid(1.0);
@@ -418,8 +418,10 @@ fn home(accent: Color, t: f32, fps: f32) -> Element {
                 .color(hex(TEXT_MID)),
         ]),
         div().flex_row().gap(14.0).children([
-            cta_primary("goto-why", "Why not the DOM?"),
-            cta_ghost("goto-live", "See it live  →"),
+            // Not `nav-{i}`: two elements sharing an id share their hover
+            // animation too, so the button would tint the nav tab.
+            cta_primary(ctx, "goto-why", "Why not the DOM?", |app| app.goto(1)),
+            cta_ghost(ctx, "goto-live", "See it live  →", |app| app.goto(4)),
         ]),
         // Stats band — the framework at a glance.
         div().flex_row().items_center().gap(22.0).children([
@@ -474,11 +476,11 @@ const FEATS: [Feat; 6] = [
         bullets: ["one codebase, two targets", "WebGPU with WebGL2 fallback", "wasm-bindgen packaged"] },
 ];
 
-fn feature_card(i: usize, sel: usize) -> Element {
+fn feature_card(ctx: &ViewContext, i: usize, sel: usize) -> Element {
     let f = &FEATS[i];
     let active = i == sel;
     div()
-        .id(format!("feat-{i}"))
+        .click(ctx, format!("feat-{i}"), move |app: &mut Home| app.feat_sel = i)
         .cursor(Cursor::Pointer)
         .w(Px(300.0))
         .min_h(Px(148.0))
@@ -787,9 +789,9 @@ fn feature_viewport(sel: usize, t: f32) -> Element {
     }
 }
 
-fn features(sel: usize, t: f32) -> Element {
-    let row1 = div().flex_row().gap(20.0).children([feature_card(0, sel), feature_card(1, sel), feature_card(2, sel)]);
-    let row2 = div().flex_row().gap(20.0).children([feature_card(3, sel), feature_card(4, sel), feature_card(5, sel)]);
+fn features(ctx: &ViewContext, sel: usize, t: f32) -> Element {
+    let row1 = div().flex_row().gap(20.0).children([0, 1, 2].map(|i| feature_card(ctx, i, sel)));
+    let row2 = div().flex_row().gap(20.0).children([3, 4, 5].map(|i| feature_card(ctx, i, sel)));
     div().flex_col().items_center().gap(16.0).children([
         eyebrow(if sel == MD_FEAT {
             "MARKDOWN · RENDERED LIVE, RIGHT HERE, BY THE MD CRATE"
@@ -975,7 +977,7 @@ fn step(n: &str, title: &str, body: &str) -> Element {
         ]),
     ])
 }
-fn start() -> Element {
+fn start(ctx: &ViewContext) -> Element {
     let terminal = div()
         .w(Px(440.0))
         .flex_col()
@@ -1008,8 +1010,8 @@ fn start() -> Element {
             ]),
         ]),
         div().flex_row().gap(14.0).children([
-            cta_primary("cta-star", "★  Star on GitHub"),
-            cta_ghost("goto-home", "←  Back to home"),
+            cta_primary(ctx, "cta-star", "★  Star on GitHub", |_| {}), // no URL hook yet
+            cta_ghost(ctx, "goto-home", "←  Back to home", |app| app.goto(0)),
         ]),
     ])
 }
@@ -1157,13 +1159,13 @@ fn hline() -> Element {
 
 /// The Preferences window — now *real*: the theme `Dropdown` recolours the
 /// whole page, the toggle flips (pausing the space backdrop), and clicking a
-/// table row selects it. All driven by real widget state + `on_click`.
-fn wg_montage(theme: &DropdownState, hovered: Option<&str>, anim_on: bool, table_sel: usize) -> Element {
+/// table row selects it. All driven by real widget state.
+fn wg_montage(ctx: &ViewContext, theme: &DropdownState, hovered: Option<&str>, anim_on: bool, table_sel: usize) -> Element {
     let th = |s: &str, w: f32| div().w(Px(w)).children([text(s).font_size(10.5).font_weight(600).letter_spacing(0.6).color(hex(TEXT_DIM))]);
     let head = div().w_full().flex_row().px_pad(Px(14.0)).py(Px(7.0)).children([th("WIDGET", 150.0), th("KIND", 120.0), th("ROWS", 70.0)]);
     let trow = |i: usize, a: &str, b: &str, c: &str| {
         let sel = i == table_sel;
-        let base = div().id(format!("wg-row-{i}")).cursor(Cursor::Pointer).w_full().flex_row().items_center().px_pad(Px(14.0)).py(Px(7.0));
+        let base = div().click(ctx, format!("wg-row-{i}"), move |app: &mut Home| app.table_sel = i).cursor(Cursor::Pointer).w_full().flex_row().items_center().px_pad(Px(14.0)).py(Px(7.0));
         let base = if sel { base.bg(hex(ACCENT_BLUE).with_alpha(0.14)) } else { base };
         base.children([
             div().w(Px(150.0)).children([text(a).font_size(12.0).font_weight(if sel { 600 } else { 400 }).color(hex(if sel { TEXT_HI } else { TEXT_MID }))]),
@@ -1196,7 +1198,7 @@ fn wg_montage(theme: &DropdownState, hovered: Option<&str>, anim_on: bool, table
         div().absolute().pos(sw * frac - 8.0, 1.0).w(Px(16.0)).h(Px(16.0)).rounded_px(8.0).bg(hex(TEXT_HI)).glow_sm(hex(ACCENT_BLUE)),
     ]);
     let knob_x = if anim_on { 20.0 } else { 2.0 };
-    let toggle = div().id("wg-toggle").cursor(Cursor::Pointer).w(Px(40.0)).h(Px(22.0)).rounded_px(11.0)
+    let toggle = div().click(ctx, "wg-toggle", |app: &mut Home| app.anim_on = !app.anim_on).cursor(Cursor::Pointer).w(Px(40.0)).h(Px(22.0)).rounded_px(11.0)
         .bg(hex(if anim_on { ACCENT_GREEN } else { SURFACE_HI }))
         .children([div().absolute().pos(knob_x, 2.0).w(Px(18.0)).h(Px(18.0)).rounded_px(9.0).bg(hex(TEXT_HI))]);
     let ctl = |lab: Element, ctrl: Element| div().w_full().flex_row().items_start().justify_between().px_pad(Px(14.0)).py(Px(6.0)).children([lab, ctrl]);
@@ -1269,7 +1271,7 @@ fn widgets_section(ctx: &ViewContext, theme: &DropdownState, hovered: Option<&st
     div().flex_col().items_center().gap(18.0).children([
         eyebrow("A REAL TOOLKIT · CLICK THE DROPDOWN · FLIP THE TOGGLE · TYPE IN THE FIELD"),
         text("Batteries included.").font_size(40.0).font_weight(500).letter_spacing(-1.2).color(hex(TEXT_HI)),
-        div().flex_row().items_start().gap(20.0).children([wg_montage(theme, hovered, anim_on, table_sel), ime_panel(ctx, input)]),
+        div().flex_row().items_start().gap(20.0).children([wg_montage(ctx, theme, hovered, anim_on, table_sel), ime_panel(ctx, input)]),
         widget_chips(),
     ])
 }
@@ -1332,13 +1334,13 @@ impl Home {
     }
     fn section(&self, ctx: &ViewContext, idx: usize, t: f32, accent: Color) -> Element {
         match idx {
-            0 => home(accent, t, self.fps),
+            0 => home(ctx, accent, t, self.fps),
             1 => why(),
-            2 => features(self.feat_sel, t),
+            2 => features(ctx, self.feat_sel, t),
             3 => widgets_section(ctx, &self.theme, self.hovered.as_deref(), self.anim_on, self.table_sel, &self.input),
             4 => gallery(t),
             5 => code(),
-            _ => start(),
+            _ => start(ctx),
         }
     }
 }
@@ -1425,9 +1427,9 @@ impl DeclarativeApp for Home {
         // Real buttons: unique id + a uniform hover pill. External URLs can't
         // open a browser yet (no platform hook), so each routes to the closest
         // in-app screen instead.
-        let footer_link = |id: &str, txt: &str| {
+        let footer_link = |id: &str, txt: &str, screen: usize| {
             div()
-                .id(id.to_string())
+                .click(ctx, id, move |app: &mut Home| app.goto(screen))
                 .cursor(Cursor::Pointer)
                 .px_pad(Px(9.0))
                 .py(Px(5.0))
@@ -1445,10 +1447,10 @@ impl DeclarativeApp for Home {
                 text("· MIT").font_size(11.5).color(hex(TEXT_DIM)),
             ]),
             div().flex_row().gap(4.0).children([
-                footer_link("foot-docs", "Docs"),
-                footer_link("foot-github", "GitHub"),
-                footer_link("foot-crates", "crates.io"),
-                footer_link("foot-examples", "Examples"),
+                footer_link("foot-docs", "Docs", 5),         // Code
+                footer_link("foot-github", "GitHub", 5),     // Code
+                footer_link("foot-crates", "crates.io", 6),  // Start (cargo add)
+                footer_link("foot-examples", "Examples", 4), // Gallery
             ]),
             text("RENDERED BY SABITORI ITSELF · NO HTML").font_size(10.5).letter_spacing(0.6).color(hex(TEXT_DIM)),
         ]);
@@ -1462,55 +1464,16 @@ impl DeclarativeApp for Home {
             .gap(10.0)
             .pt(Px(26.0))
             .pb(Px(20.0))
-            .children([backdrop(ctx.width, ctx.height, self.anim_t), nav_bar(cw, self.cur, self.prev, self.trans, accent, t, self.fps), stage, footer])
+            .children([backdrop(ctx.width, ctx.height, self.anim_t), nav_bar(ctx, cw, self.cur, self.prev, self.trans, accent, t, self.fps), stage, footer])
     }
 
+    /// Only for widgets that hand back an id instead of taking a handler.
+    /// Everything else says what it does in its own `.click(ctx, ..)`.
     fn on_click(&mut self, id: &str) {
-        // The text field's focus is the runtime's job (`text_input`), nothing to do here.
-
         // Real theme Dropdown — open / close / select. Selecting recolours the page.
-        match self.theme.handle_click(id) {
-            DropdownEvent::Selected(i) => {
-                self.accent_idx = i;
-                return;
-            }
-            DropdownEvent::Opened | DropdownEvent::Closed => return,
-            DropdownEvent::Ignored => {}
+        if let DropdownEvent::Selected(i) = self.theme.handle_click(id) {
+            self.accent_idx = i;
         }
-        if id == "wg-toggle" {
-            self.anim_on = !self.anim_on;
-            return;
-        }
-        if let Some(rest) = id.strip_prefix("wg-row-") {
-            if let Ok(i) = rest.parse::<usize>() {
-                self.table_sel = i;
-            }
-            return;
-        }
-        // Section CTAs navigate but must NOT reuse a `nav-{i}` id: the
-        // StyleAnimator is keyed by id, so a duplicate id bleeds the button's
-        // background/border onto the same-numbered nav tab.
-        if let Some(target) = match id {
-            "goto-why" => Some(1),
-            "goto-live" => Some(4),
-            "goto-home" => Some(0),
-            // Footer links (external URLs → closest in-app screen for now).
-            "foot-docs" | "foot-github" => Some(5), // Code
-            "foot-crates" => Some(6),               // Start (cargo add)
-            "foot-examples" => Some(4),             // Gallery
-            _ => None,
-        } {
-            self.goto(target);
-            return;
-        }
-        if let Some(rest) = id.strip_prefix("nav-") {
-            if let Ok(i) = rest.parse::<usize>() {
-                self.goto(i);
-            }
-        } else if let Some(rest) = id.strip_prefix("feat-")
-            && let Ok(i) = rest.parse::<usize>() {
-                self.feat_sel = i;
-            }
     }
 
     fn on_hover_change(&mut self, id: Option<&str>) {

@@ -128,9 +128,9 @@ fn live_badge(t: f32) -> Element {
             text("60 FPS").font_size(10.5).font_weight(600).letter_spacing(1.0).color(hx(TEXT_MID)),
         ])
 }
-fn cta_primary(id: &str, label: &str) -> Element {
+fn cta_primary(ctx: &ViewContext, id: &str, label: &str, act: fn(&mut Site)) -> Element {
     div()
-        .id(id)
+        .click(ctx, id, act)
         .cursor(Cursor::Pointer)
         .flex_row()
         .items_center()
@@ -144,9 +144,9 @@ fn cta_primary(id: &str, label: &str) -> Element {
         .spring_transition(260.0, 22.0)
         .children([text(label).font_size(14.5).font_weight(600).letter_spacing(0.3).color(hx("#0a0c16"))])
 }
-fn cta_ghost(id: &str, label: &str) -> Element {
+fn cta_ghost(ctx: &ViewContext, id: &str, label: &str, act: fn(&mut Site)) -> Element {
     div()
-        .id(id)
+        .click(ctx, id, act)
         .cursor(Cursor::Pointer)
         .flex_row()
         .items_center()
@@ -162,7 +162,7 @@ fn cta_ghost(id: &str, label: &str) -> Element {
 }
 
 // ── Nav with spring-driven active underline ───────────────────────────────
-fn nav_bar(cw: f32, cur: usize, prev: usize, trans: f32, accent: Color, t: f32) -> Element {
+fn nav_bar(ctx: &ViewContext, cw: f32, cur: usize, prev: usize, trans: f32, accent: Color, t: f32) -> Element {
     let tabw = 112.0;
     let gap = 6.0;
     let center = |i: usize| (i as f32) * (tabw + gap) + tabw / 2.0;
@@ -181,7 +181,7 @@ fn nav_bar(cw: f32, cur: usize, prev: usize, trans: f32, accent: Color, t: f32) 
         .map(|i| {
             let active = i == cur;
             div()
-                .id(format!("nav-{i}"))
+                .click(ctx, format!("nav-{i}"), move |app: &mut Site| app.goto(i))
                 .cursor(Cursor::Pointer)
                 .w(Px(tabw))
                 .h(Px(30.0))
@@ -211,7 +211,7 @@ fn nav_bar(cw: f32, cur: usize, prev: usize, trans: f32, accent: Color, t: f32) 
 }
 
 // ── Sections ──────────────────────────────────────────────────────────────
-fn home(stars: u32, accent: Color) -> Element {
+fn home(ctx: &ViewContext, stars: u32, accent: Color) -> Element {
     div().flex_col().items_center().gap(24.0).children([
         eyebrow("GPU-NATIVE · REBUILT EVERY FRAME"),
         div().flex_col().items_center().gap(4.0).children([
@@ -223,8 +223,8 @@ fn home(stars: u32, accent: Color) -> Element {
             text("field — all recomposed every frame. No router. No CSS. No HTML.").font_size(16.5).line_height(1.5).color(hx(TEXT_MID)),
         ]),
         div().flex_row().gap(14.0).children([
-            cta_primary("cta-star", &format!("★  Star   {stars}")),
-            cta_ghost("nav-1", "Explore features  →"),
+            cta_primary(ctx, "home-star", &format!("★  Star   {stars}"), |app| app.stars += 1),
+            cta_ghost(ctx, "home-features", "Explore features  →", |app| app.goto(1)),
         ]),
         div().flex_row().gap(8.0).children([pill("13 crates"), pill("Spring routing"), pill("WebGPU · WebGL2")]),
     ])
@@ -312,7 +312,7 @@ fn step(n: &str, title: &str, body: &str) -> Element {
         ]),
     ])
 }
-fn start(stars: u32) -> Element {
+fn start(ctx: &ViewContext, stars: u32) -> Element {
     let terminal = div()
         .w(Px(420.0))
         .flex_col()
@@ -339,8 +339,8 @@ fn start(stars: u32) -> Element {
             ]),
         ]),
         div().flex_row().gap(14.0).children([
-            cta_primary("cta-star", &format!("★  Star on GitHub   {stars}")),
-            cta_ghost("nav-0", "←  Back to home"),
+            cta_primary(ctx, "start-star", &format!("★  Star on GitHub   {stars}"), |app| app.stars += 1),
+            cta_ghost(ctx, "start-home", "←  Back to home", |app| app.goto(0)),
         ]),
     ])
 }
@@ -369,12 +369,12 @@ impl Site {
             self.trans = 0.0;
         }
     }
-    fn section(&self, idx: usize, t: f32, accent: Color) -> Element {
+    fn section(&self, ctx: &ViewContext, idx: usize, t: f32, accent: Color) -> Element {
         match idx {
-            0 => home(self.stars, accent),
+            0 => home(ctx, self.stars, accent),
             1 => features(),
             2 => showcase(t),
-            _ => start(self.stars),
+            _ => start(ctx, self.stars),
         }
     }
 }
@@ -428,11 +428,11 @@ impl DeclarativeApp for Site {
             let e = ease_out_cubic(self.trans);
             let off = 54.0;
             vec![
-                stage_screen(cw, stage_h, self.section(self.prev, t, accent), -self.dir * e * off, 1.0 - e),
-                stage_screen(cw, stage_h, self.section(self.cur, t, accent), self.dir * (1.0 - e) * off, e),
+                stage_screen(cw, stage_h, self.section(ctx, self.prev, t, accent), -self.dir * e * off, 1.0 - e),
+                stage_screen(cw, stage_h, self.section(ctx, self.cur, t, accent), self.dir * (1.0 - e) * off, e),
             ]
         } else {
-            vec![stage_screen(cw, stage_h, self.section(self.cur, t, accent), 0.0, 1.0)]
+            vec![stage_screen(cw, stage_h, self.section(ctx, self.cur, t, accent), 0.0, 1.0)]
         };
         let stage = div().w(Px(cw)).h(Px(stage_h)).children(stage_kids);
 
@@ -453,20 +453,10 @@ impl DeclarativeApp for Site {
             .pb(Px(20.0))
             .children([
                 backdrop(ctx.width, ctx.height, t, &self.parts),
-                nav_bar(cw, self.cur, self.prev, self.trans, accent, t),
+                nav_bar(ctx, cw, self.cur, self.prev, self.trans, accent, t),
                 stage,
                 footer,
             ])
-    }
-
-    fn on_click(&mut self, id: &str) {
-        if let Some(rest) = id.strip_prefix("nav-") {
-            if let Ok(i) = rest.parse::<usize>() {
-                self.goto(i);
-            }
-        } else if id == "cta-star" {
-            self.stars += 1;
-        }
     }
 }
 

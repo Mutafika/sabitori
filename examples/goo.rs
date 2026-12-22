@@ -56,6 +56,18 @@ impl GooDemo {
         let k = 48.0 * (1.0 - self.p.clamp(0.0, 1.0)).powf(1.5);
         (rect, k)
     }
+
+    /// Follow mode → drip the panel out; already dripping → send it the other way.
+    fn toggle_drip(&mut self) {
+        if self.drip {
+            self.target = if self.target > 0.5 { 0.0 } else { 1.0 };
+        } else {
+            self.drip = true;
+            self.p = 0.0;
+            self.v = 0.0;
+            self.target = 1.0;
+        }
+    }
 }
 
 impl DeclarativeApp for GooDemo {
@@ -68,17 +80,6 @@ impl DeclarativeApp for GooDemo {
 
     fn on_scroll(&mut self, delta_y: f32) {
         self.k = (self.k + delta_y * 0.25).clamp(0.0, 160.0);
-    }
-
-    fn on_click(&mut self, _id: &str) {
-        if self.drip {
-            self.target = if self.target > 0.5 { 0.0 } else { 1.0 };
-        } else {
-            self.drip = true;
-            self.p = 0.0;
-            self.v = 0.0;
-            self.target = 1.0;
-        }
     }
 
     fn tick(&mut self, dt: f32) {
@@ -135,7 +136,7 @@ impl DeclarativeApp for GooDemo {
 
         let mode = if self.drip { "drip (click to toggle)" } else { "follow (click: drip)" };
         div()
-            .id("stage")
+            .click(ctx, "stage", GooDemo::toggle_drip)
             .w(Px(ctx.width))
             .h(Px(ctx.height))
             .bg(bg)

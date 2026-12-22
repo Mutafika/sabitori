@@ -63,17 +63,13 @@ impl DeclarativeApp for HotReloadDemo {
                 text(format!("clicks: {}", self.clicks))
                     .font_size(48.0)
                     .color(Color::from_hex(ACCENT)),
-                button("Click me").id("bump").accent(Color::from_hex(ACCENT)),
+                button("Click me")
+                    .accent(Color::from_hex(ACCENT))
+                    .click(ctx, "bump", |app: &mut HotReloadDemo| app.clicks += 1),
                 text("この値を残したまま、上の const や view を書き換えて保存")
                     .font_size(14.0)
                     .color(Color::from_hex(FG).with_alpha(0.5)),
             ])
-    }
-
-    fn on_click(&mut self, id: &str) {
-        if id == "bump" {
-            self.clicks += 1;
-        }
     }
 }
 

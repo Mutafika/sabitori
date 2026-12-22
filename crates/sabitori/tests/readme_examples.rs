@@ -63,13 +63,9 @@ impl DeclarativeApp for App {
                     .font_size(24.0)
                     .color(Color::from_hex("#c0caf5")),
                 button("Click Me")
-                    .id("btn")
-                    .accent(Color::from_hex("#7aa2f7")),
+                    .accent(Color::from_hex("#7aa2f7"))
+                    .click(ctx, "btn", |app: &mut App| app.clicks += 1),
             ])
-    }
-
-    fn on_click(&mut self, id: &str) {
-        if id == "btn" { self.clicks += 1; }
     }
 }
 
@@ -226,10 +222,10 @@ struct App { name: TextInputState, saved: Option<String> }
 
 impl DeclarativeApp for App {
     fn view(&self, ctx: &ViewContext) -> Element {
-        text_input(ctx, "name", &self.name, &TextInputStyle::default_dark())
-    }
-    fn on_click(&mut self, id: &str) {
-        if id == "save" { self.saved = Some(self.name.text()); }
+        div().flex_col().children([
+            text_input(ctx, "name", &self.name, &TextInputStyle::default_dark()),
+            button("Save").click(ctx, "save", |app: &mut App| app.saved = Some(app.name.text())),
+        ])
     }
 }
 
@@ -248,6 +244,8 @@ impl DeclarativeApp for App {
         h.click("name");
         h.text("hello");
         assert_eq!(h.app().name.text(), "hello");
+        h.click("save");
+        assert_eq!(h.app().saved.as_deref(), Some("hello"));
 assert!(h.unrouted_text_inputs().is_empty());
     }
 }
@@ -300,15 +298,13 @@ mod testing_section {
                 .collect();
             div().w_full().h_full().flex_col().children([
                 text_input(ctx, "name", &self.name, &TextInputStyle::default_dark()),
-                div().id("save").w(Px(80.0)).h(Px(32.0)).shrink(0.0),
+                div()
+                    .click(ctx, "save", |app: &mut App| app.saved = Some(app.name.text()))
+                    .w(Px(80.0))
+                    .h(Px(32.0))
+                    .shrink(0.0),
                 div().scroll("file-list").flex_1().flex_col().children(rows),
             ])
-        }
-
-        fn on_click(&mut self, id: &str) {
-            if id == "save" {
-                self.saved = Some(self.name.text());
-            }
         }
     }
 
@@ -326,6 +322,7 @@ h.click("save");            // now the handler sees the typed value
 h.scroll("file-list", 400.0);
 h.settle();                 // let springs finish (needed for scroll_intents)
 assert_eq!(h.app().saved.as_deref(), Some("hello"));
+assert!(h.mistakes().is_empty());  // duplicate ids, `click` on the wrong type
     }
 }
 
